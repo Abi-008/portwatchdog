@@ -42,6 +42,9 @@ check passed and it read the **padding** as TCP flags.
   - `tiny_fragment`: a TCP first fragment shorter than 20 bytes;
   - `fragment_overlap`: a piece intersecting an earlier one, unless it is an
     identical retransmission.
+- A datagram is retired as soon as it is complete (MF=0 piece seen, no gap
+  below it), as the target's kernel frees its reassembly queue. Its IP ID
+  may then be reused by a new datagram without that counting as overlap.
 - Once TCP bytes 0..13 are known, the hidden segment is rebuilt and sent
   through the flow table and the signature/slow detectors like any other
   probe; its alerts carry `via_fragments: true`.
@@ -65,3 +68,29 @@ check passed and it read the **padding** as TCP flags.
 IPv6 extension headers and Fragment header, over-long chains, sensor
 end-to-end through `nmap -f`-shaped frames and an overlap), and the lab
 harness scenarios `frag` (`nmap -sS -f`) and `overlap` (`scripts/frag_probe.py`).
+
+## Lab findings (2026-12-09)
+
+Two problems surfaced only on the real lab, not in unit or kernel tests:
+
+1. **The overlap probe never left Kali.** `frag_probe.py` used a raw IP
+   socket. Kali runs Docker, so `nf_conntrack` and `nf_defrag_ipv4` are
+   loaded, and conntrack reassembles locally generated fragments at
+   LOCAL_OUT. Since Linux 4.19 (CVE-2018-5391, "FragmentSmack") the kernel
+   discards any datagram whose fragments overlap, so nothing reached the
+   wire (checked with a capture on Kali: 0 frames). Fix: the probe writes
+   whole Ethernet frames on an `AF_PACKET` socket, below netfilter. Note
+   the sender-side lesson: an attack tool on a host with conntrack can be
+   silently "fixed" by its own kernel.
+2. **`nmap -f` raised a false `fragment_overlap`.** nmap reuses IP IDs
+   across probes: in a capture of 6000 `nmap -sS -f` probes, 289 IDs were
+   reused by a different probe after the first datagram had completed. The
+   reassembler kept completed datagrams until timeout, so the reuse looked
+   like a second copy of the same bytes. Fix: retire on completion
+   (decision above). This opens no evasion: a piece arriving after
+   completion starts a new datagram on the target too, so it can never be
+   merged into the old one. An ID reused while the first datagram is still
+   incomplete is still reported, because the target would treat it as an
+   overlap as well.
+
+After both fixes the harness scores 12/12 (`notes/harness/results.md`).

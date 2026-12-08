@@ -63,8 +63,7 @@ def test_overlap_is_flagged_once_and_first_copy_wins() -> None:
     assert res.findings == (OVERLAP,)
     assert first.dport == 80 and res.probe is not None
     assert res.probe.dport == 80  # the bytes that arrived first are kept
-    again = r.observe(piece(b"z" * 8, 4, True, 9))
-    assert again.findings == ()  # one finding per datagram
+    assert len(r) == 0  # bytes 0..19 covered and MF=0 seen: complete, retired
 
 
 def test_identical_retransmitted_piece_is_not_an_overlap() -> None:
@@ -74,6 +73,36 @@ def test_identical_retransmitted_piece_is_not_an_overlap() -> None:
     assert r.observe(p).findings == ()
     changed = piece(b"b" * 16, 0, True, 3, proto=17)
     assert r.observe(changed).findings == (OVERLAP,)
+
+
+def test_complete_datagram_is_retired_so_its_id_can_be_reused() -> None:
+    """nmap -f reuses IP IDs across probes (289 of 6000 in the lab run).
+
+    Once a datagram is complete the target frees it, so a later probe with
+    the same ID is a new datagram, not an overlap, and is rebuilt on its own.
+    """
+    r = FragmentReassembler(FragmentConfig())
+    for p in nmap_f(556, 24635):
+        r.observe(p)
+    assert len(r) == 0  # complete: retired like the kernel's reassembly queue
+    results = [r.observe(p) for p in nmap_f(3184, 24635)]
+    assert all(OVERLAP not in res.findings for res in results)
+    assert results[0].findings == (TINY,)  # the new probe's own tiny piece
+    assert results[1].probe is not None and results[1].probe.dport == 3184
+
+
+def test_id_reuse_before_completion_is_still_an_overlap() -> None:
+    """Without its last piece the datagram is still open on the target, so a
+    second copy of its bytes is an overlap whatever the sender meant."""
+    r = FragmentReassembler(FragmentConfig())
+    first, second, _last = nmap_f(556, 7)
+    r.observe(first)
+    r.observe(second)
+    assert len(r) == 1
+    res = r.observe(nmap_f(3184, 7)[0])
+    assert res.findings == (OVERLAP,)
+    again = r.observe(nmap_f(3184, 7)[1])
+    assert again.findings == ()  # one finding per datagram
 
 
 def test_datagrams_are_keyed_by_source_and_id() -> None:

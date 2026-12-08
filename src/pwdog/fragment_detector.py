@@ -34,6 +34,16 @@ probe they were hiding goes through signature detection like any other.
 Memory is bounded: `max_datagrams` partial datagrams (oldest evicted), at
 most MAX_PIECES pieces each, all forgotten after `timeout_seconds` (Linux
 waits 30 s, net.ipv4.ipfrag_time, before dropping an incomplete datagram).
+
+A datagram is retired the moment it is complete (the last piece, MF=0, has
+arrived and the pieces cover every byte up to it), exactly as the receiving
+kernel frees its reassembly queue. The 16-bit IP ID is then free to be
+reused, and senders do reuse it: in the Phase 3 lab, 289 of 6000 `nmap -f`
+probes carried an ID an earlier, already-complete probe had used. Keeping
+the old record would read the new probe's pieces as overlapping the old
+ones: a false positive on every such reuse. Retiring does not open an
+evasion: a piece that arrives after completion starts a new datagram on the
+target too, so it can never be reassembled into the old one.
 """
 
 from __future__ import annotations
@@ -68,6 +78,18 @@ class _Datagram:
     known: int = 0  # bitmask: which head bytes have arrived
     rebuilt: bool = False
     findings: set[str] = field(default_factory=set)
+    total: int | None = None  # datagram length in bytes, once the MF=0 piece arrives
+
+    def complete(self) -> bool:
+        """True when the pieces cover [0, total) with no gap."""
+        if self.total is None:
+            return False
+        reach = 0
+        for start, end in sorted(self.pieces):
+            if start > reach:
+                return False
+            reach = max(reach, end)
+        return reach >= self.total
 
 
 @dataclass(frozen=True)
@@ -127,6 +149,8 @@ class FragmentReassembler:
                 found.append(OVERLAP)
             if len(dg.pieces) < MAX_PIECES:
                 dg.pieces.append((start, end))
+            if not ev.more:
+                dg.total = end
             # First copy wins for the header we rebuild; the finding above
             # already says the two copies disagree.
             for i, b in enumerate(ev.data):
@@ -153,6 +177,9 @@ class FragmentReassembler:
             else 0
         )
         dport = int.from_bytes(dg.head[2:4]) if self._have(dg, 2, 4) else None
+        if dg.complete():
+            # Reassembled on the target: the ID may now be reused (see module doc).
+            del self._dgrams[key]
         return FragmentResult(tuple(found), probe, dg.ttl, window, dport)
 
     @staticmethod
