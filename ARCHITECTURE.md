@@ -51,6 +51,8 @@ Planned module layout (built phase by phase, not all at once):
 | `src/pwdog/slow_scan_detector.py` | Low-and-slow scans | 3 |
 | `src/pwdog/fragment_detector.py` | Tiny/overlapping fragments, hidden-header rebuild | 3 |
 | `src/pwdog/app_detector.py` | DNS (AXFR/ANY/version) and HTTP (tools, paths, sweeps, spoof headers) recon | 4 |
+| `src/pwdog/logger.py` | Event classification, JSONL files, SQLite `logs.db`, rotation, retention, hash chain | 5 |
+| `src/pwdog/logs.py` | Read-only log query tool (`tail`, `query`, `stats`, `verify`) | 5 |
 | `scripts/dns_listener.py` | Lab DNS server that refuses everything (harness target for AXFR) | 4 |
 | `src/pwdog/gate.py` | Verification-gated enforcement | 9 (pulled ahead) |
 | `scripts/verify_env.sh` | Environment check behind `make verify` | 0 |
@@ -76,6 +78,8 @@ Each row is a deliberate deviation from the original architecture, with the reas
 | Scapy reassembles fragments after capture | XDP reports each piece before the kernel reassembles; userspace flags tiny/overlapping pieces and rebuilds only the TCP header | Sees the evasion itself, and still classifies the scan it hid; no payload copies to flood | ADR-0014 |
 | Every packet copied to Python; DNS/HTTP parsed with Scapy layers | Kernel sends ≤512 bytes of the first 2 segments, watched ports only; strict hand-written parsers | Bounded cost per flow; attacker bytes never reach a full protocol library; hex-only across the boundary | ADR-0015 |
 | User-Agent and header checks only | Also recon paths and directory-sweep rate, with static assets excluded | Tools fake User-Agents; they can't avoid asking for the paths they guess | ADR-0015 |
+| Logs and SQLite rows anyone with access could edit unnoticed | SHA-256 hash chain over every row, verifiable; anchor survives retention | Logs are evidence for blocks (ADR-0005); edits and deletions become visible | ADR-0016 |
+| Log paths opened as given | O_NOFOLLOW, 0640/0750, refuse world-writable or symlinked log dir | Symlink planting can't redirect writes; others can't swap the logs | ADR-0016 |
 | Runs as root | Exactly `CAP_BPF` + `CAP_NET_ADMIN` + `CAP_PERFMON`; no `CAP_NET_RAW` (XDP needs no raw socket) | Least privilege; fixes v1's "requires root" limitation | ADR-0010 |
 | Flat `src/pwdog-tool/` scripts | Installable `src/pwdog/` package (`pip install -e .`) | Importable, testable, versioned; module names kept 1:1 | Phase 0 |
 | No environment checks | `make verify` checks kernel, BTF, NIC driver, toolchain | Those facts decide the XDP toolchain; fail early, not mid-build | Phase 0 |
@@ -230,4 +234,24 @@ Each row is a deliberate deviation from the original architecture, with the reas
   `header` (HTTP), `distinct` and the last 5 `samples`. Loader stat `payloads`.
 - **Known misses.** No TCP stream reassembly (junk-first or split requests);
   HTTPS; DNS over non-watched ports.
+
+### Phase 5: logger (`src/pwdog/logger.py`, `src/pwdog/logs.py`)
+
+- **Purpose.** Keep every record as evidence: v1's four categories
+  (`detected_scans.log`, `network_logs.log`, `blocked_ips.log`,
+  `tool_logs.log`), plus SQLite `logs.db` for queries, with alert severity.
+- **Design (ADR-0016).** The sensor's `emit()` writes each record to stdout
+  and to `EventLog`. Records are classified, hash-chained, and written to the
+  category file and the `events` table. Files rotate by size; rows and old
+  files are pruned by age at start-up and hourly. `python -m pwdog.logs`
+  (and `make logs`) gives tail, query, stats and verify, all read-only.
+- **Security notes.** Hash chain (edits, deletions and reordering are
+  detectable; anchor kept across pruning). `O_NOFOLLOW`, private
+  permissions, refuses unsafe directories. Parameterised SQL. Fails closed
+  at start-up; write errors later are counted and never stop detection.
+- **Tests.** `tests/test_logger.py` (19 cases), config validation, and the
+  kernel end-to-end test checking the database, file and chain.
+- **Logging.** The sensor's `stopped` record reports `log_errors`.
+- **Known limits.** Truncation of the newest rows, or a full chain rewrite,
+  by someone with write access needs off-host copies (Phase 10/12).
 

@@ -149,6 +149,23 @@ class DetectionConfig:
     app: AppConfig = AppConfig()
 
 
+# logging: name -> (default, minimum, maximum)   (Phase 5, ADR-0016)
+LOGGING_LIMITS: dict[str, tuple[int, int, int]] = {
+    "max_bytes": (10 * 1024 * 1024, 64 * 1024, 1024 * 1024 * 1024),
+    "backups": (5, 1, 100),
+    "retention_days": (30, 1, 3650),
+}
+
+
+@dataclass(frozen=True)
+class LoggingConfig:
+    dir: str = "logs"  # relative paths are relative to the sensor's working directory
+    max_bytes: int = 10 * 1024 * 1024
+    backups: int = 5
+    retention_days: int = 30
+    raw_events: bool = False  # also log every packet/fragment to network_logs.log
+
+
 @dataclass(frozen=True)
 class Config:
     """One validated, immutable configuration snapshot."""
@@ -160,6 +177,7 @@ class Config:
     flow_table: FlowTableConfig = FlowTableConfig()
     log_level: str = "INFO"
     detection: DetectionConfig = DetectionConfig()
+    logging: LoggingConfig = LoggingConfig()
 
     @property
     def enforcing(self) -> bool:
@@ -201,7 +219,10 @@ def parse_config(text: str) -> Config:
         raise ConfigError(["top level must be a JSON object"])
 
     problems: list[str] = []
-    known = {"version", "interface", "mode", "allowlist", "flow_table", "log_level", "detection"}
+    known = {
+        "version", "interface", "mode", "allowlist", "flow_table", "log_level", "detection",
+        "logging",
+    }  # fmt: skip
     for key in sorted(set(raw) - known):
         problems.append(f"unknown key {key!r}")  # catches typos like "allow_list"
 
@@ -266,6 +287,7 @@ def parse_config(text: str) -> Config:
                 )
 
     detection = _parse_detection(raw.get("detection", {}), problems)
+    logging_cfg = _parse_logging(raw.get("logging", {}), problems)
 
     if problems:
         raise ConfigError(problems)
@@ -277,7 +299,40 @@ def parse_config(text: str) -> Config:
         flow_table=flow_table,
         log_level=log_level,
         detection=detection,
+        logging=logging_cfg,
     )
+
+
+def _parse_logging(raw: Any, problems: list[str]) -> LoggingConfig:
+    if not isinstance(raw, dict):
+        problems.append("'logging' must be an object")
+        return LoggingConfig()
+    before = len(problems)
+    for key in sorted(set(raw) - set(LOGGING_LIMITS) - {"dir", "raw_events"}):
+        problems.append(f"unknown key 'logging.{key}'")
+    directory = raw.get("dir", "logs")
+    if (
+        not isinstance(directory, str)
+        or not directory
+        or len(directory) > 4096
+        or "\0" in directory
+    ):
+        problems.append(f"'logging.dir' must be a non-empty path, got {directory!r}")
+    raw_events = raw.get("raw_events", False)
+    if not isinstance(raw_events, bool):
+        problems.append(f"'logging.raw_events' must be true or false, got {raw_events!r}")
+    values: dict[str, Any] = {}
+    for key, (default, lo, hi) in LOGGING_LIMITS.items():
+        value = raw.get(key, default)
+        if not _is_int(value):
+            problems.append(f"'logging.{key}' must be an integer, got {value!r}")
+        elif not lo <= value <= hi:
+            problems.append(f"'logging.{key}' must be between {lo} and {hi}, got {value}")
+        else:
+            values[key] = value
+    if len(problems) != before:
+        return LoggingConfig()
+    return LoggingConfig(dir=directory, raw_events=raw_events, **values)
 
 
 _SECTIONS: dict[str, tuple[type, dict[str, tuple[int, int, int]]]] = {

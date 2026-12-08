@@ -315,7 +315,8 @@ def test_outbound_connection_is_reported_as_local(loader: Loader) -> None:
 def test_sensor_raises_xmas_scan_alert_end_to_end(lab: dict[str, str], tmp_path: Path) -> None:
     """The whole pipeline: crafted Xmas probes -> XDP -> loader -> sensor -> alert."""
     cfg = tmp_path / "config.json"
-    cfg.write_text(json.dumps({"version": 1, "interface": "vs0"}))
+    cfg.write_text(json.dumps({"version": 1, "interface": "vs0",
+                               "logging": {"dir": str(tmp_path / "logs")}}))
     cfg.chmod(0o644)
     sensor = subprocess.Popen(
         [sys.executable, "-m", "pwdog.sensor", "--config", str(cfg),
@@ -336,6 +337,18 @@ def test_sensor_raises_xmas_scan_alert_end_to_end(lab: dict[str, str], tmp_path:
     a = alerts[0]
     assert a["type"] == "xmas_scan" and a["src"] == ATTACKER_IP
     assert a["distinct_ports"] == 10 and a["allowlisted"] is False
+    # Phase 5: the same alert is persisted, classified and hash-chained.
+    import sqlite3
+
+    from pwdog.logger import verify_chain
+
+    db = sqlite3.connect(tmp_path / "logs" / "logs.db")
+    rows = db.execute("SELECT type, severity FROM events WHERE category = 'scan'").fetchall()
+    assert rows == [("xmas_scan", "medium")]
+    assert {r[0] for r in db.execute("SELECT type FROM events")} >= {"started", "stopped"}
+    assert verify_chain(db)[0]
+    scans = (tmp_path / "logs" / "detected_scans.log").read_text().splitlines()
+    assert len(scans) == 1 and json.loads(scans[0])["type"] == "xmas_scan"
 
 
 def test_sensor_sees_through_fragment_evasion_end_to_end(
@@ -345,7 +358,8 @@ def test_sensor_sees_through_fragment_evasion_end_to_end(
     pieces are rebuilt and still trip signature detection. Then one datagram
     whose second piece overlaps the first: fragment_overlap."""
     cfg = tmp_path / "config.json"
-    cfg.write_text(json.dumps({"version": 1, "interface": "vs0"}))
+    cfg.write_text(json.dumps({"version": 1, "interface": "vs0",
+                               "logging": {"dir": str(tmp_path / "logs")}}))
     cfg.chmod(0o644)
     sensor = subprocess.Popen(
         [sys.executable, "-m", "pwdog.sensor", "--config", str(cfg),
@@ -435,7 +449,8 @@ def test_loader_rejects_bad_port_lists(lab: dict[str, str]) -> None:
 def test_sensor_raises_dns_and_http_recon_end_to_end(lab: dict[str, str], tmp_path: Path) -> None:
     """Runs inside the sensor namespace so 10.199.0.10 is a local address."""
     cfg = tmp_path / "config.json"
-    cfg.write_text(json.dumps({"version": 1, "interface": "vs0"}))
+    cfg.write_text(json.dumps({"version": 1, "interface": "vs0",
+                               "logging": {"dir": str(tmp_path / "logs")}}))
     cfg.chmod(0o644)
     sensor = subprocess.Popen(
         ["ip", "netns", "exec", NS_S, sys.executable, "-m", "pwdog.sensor", "--config",
