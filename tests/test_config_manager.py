@@ -154,6 +154,23 @@ def test_detection_defaults_and_overrides() -> None:
     assert cfg.detection.slow_scan.window_seconds == 3600
     assert cfg.detection.fragment.timeout_seconds == 30
     assert cfg.detection.app.dns_ports == (53,) and cfg.detection.app.http_ports == (80, 8080)
+    assert cfg.logging.dir == "logs" and cfg.logging.retention_days == 30
+
+
+@pytest.mark.parametrize(
+    "logging,msg",
+    [
+        ({"dir": ""}, "logging.dir"),
+        ({"dir": 5}, "logging.dir"),
+        ({"max_bytes": 10}, "logging.max_bytes"),
+        ({"backups": 0}, "logging.backups"),
+        ({"raw_events": "yes"}, "logging.raw_events"),
+        ({"rotate": True}, "logging.rotate"),
+        ([], "'logging' must be an object"),
+    ],
+)
+def test_logging_validation(logging: object, msg: str) -> None:
+    assert msg in "\n".join(problems_of(json.dumps(dict(MINIMAL, logging=logging))))
 
 
 @pytest.mark.parametrize(

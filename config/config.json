@@ -52,5 +52,12 @@
       "max_sources": 16384
     }
   },
-  "log_level": "INFO"
+  "log_level": "INFO",
+  "logging": {
+    "dir": "logs",
+    "max_bytes": 10485760,
+    "backups": 5,
+    "retention_days": 30,
+    "raw_events": false
+  }
 }

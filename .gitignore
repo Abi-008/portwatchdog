@@ -224,3 +224,6 @@ __marimo__/
 *.o
 *.skel.h
 bpf/vmlinux.h
+
+# Sensor logs (Phase 5)
+logs/

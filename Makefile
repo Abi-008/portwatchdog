@@ -16,7 +16,7 @@ LOADER_CFLAGS := -O2 -g -Wall -Wextra -Werror -D_FORTIFY_SOURCE=2 -fstack-protec
                  -fPIE -pie -Wl,-z,relro,-z,now
 
 .DEFAULT_GOAL := help
-.PHONY: help venv install test lint verify env-report bpf install-loader run run-log score test-bpf clean
+.PHONY: help venv install test lint verify env-report bpf install-loader run run-log score logs test-bpf clean
 
 help:  ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-11s %s\n", $$1, $$2}'
@@ -75,6 +75,11 @@ run:  ## Run the sensor (alert only) with config/config.json; Ctrl+C stops it
 run-log:  ## Run the sensor, alerts only, also saved to notes/harness/sensor.jsonl
 	@mkdir -p notes/harness
 	$(VPY) -m pwdog.sensor --config config/config.json --alerts-only | tee notes/harness/sensor.jsonl
+
+logs:  ## Log summary: counts by type, hash-chain check, newest 10 events (logs/)
+	$(VPY) -m pwdog.logs stats
+	$(VPY) -m pwdog.logs verify
+	$(VPY) -m pwdog.logs tail -n 10
 
 score:  ## Score the harness run (notes/harness/run.json) against the sensor log
 	$(VPY) scripts/harness.py score notes/harness/run.json notes/harness/sensor.jsonl \

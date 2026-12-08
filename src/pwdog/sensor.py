@@ -37,6 +37,7 @@ from pwdog.ingest import (
     PayloadEvent,
     VerifiedEvent,
 )
+from pwdog.logger import EventLog, LogSetupError
 from pwdog.signature_scan_detector import Alert, ProbeType, SignatureScanDetector
 from pwdog.slow_scan_detector import SlowScanDetector
 
@@ -75,9 +76,15 @@ def local_addresses(iface: str) -> set[Addr]:
     return addrs
 
 
+_event_log: EventLog | None = None
+
+
 def emit(record: dict[str, object]) -> None:
+    """Print one record as a JSON line, and persist it through the logger (Phase 5)."""
     sys.stdout.write(json.dumps(record, separators=(",", ":")) + "\n")
     sys.stdout.flush()
+    if _event_log is not None:
+        _event_log.write(record)
 
 
 class Detectors:
@@ -127,6 +134,22 @@ def run(config_path: Path, loader_path: Path, packets: bool = True) -> int:
         print(f"pwdog: {exc}", file=sys.stderr)
         return 2
     cfg = manager.get_config()
+    global _event_log
+    try:
+        _event_log = EventLog(cfg.logging)
+    except (LogSetupError, OSError) as exc:
+        # Fail closed: a sensor that can't keep its records shouldn't pretend to run.
+        print(f"pwdog: {exc}", file=sys.stderr)
+        return 2
+    _event_log.prune()
+    try:
+        return _run(cfg, loader_path, packets)
+    finally:
+        _event_log.close()
+        _event_log = None
+
+
+def _run(cfg: Config, loader_path: Path, packets: bool) -> int:
     local = local_addresses(cfg.interface)
     table = FlowTable(cfg.flow_table, is_local=lambda a: a in local)
     detectors = Detectors(cfg, table)
@@ -171,7 +194,7 @@ def run(config_path: Path, loader_path: Path, packets: bool = True) -> int:
             "local": sorted(str(a) for a in local),
         }
     )
-    last_expire = last_slow_expire = time.monotonic()
+    last_expire = last_slow_expire = last_prune = time.monotonic()
     with loader:
         try:
             for ev in loader.events(timeout=0.5):
@@ -252,8 +275,13 @@ def run(config_path: Path, loader_path: Path, packets: bool = True) -> int:
                 now = time.monotonic()
                 if now - last_expire >= 1.0:
                     table.expire(now)
+                    if _event_log is not None:
+                        _event_log.flush()
                     detectors.fragment.expire(now)
                     last_expire = now
+                if now - last_prune >= 3600.0 and _event_log is not None:
+                    _event_log.prune()
+                    last_prune = now
                 if now - last_slow_expire >= 60.0:
                     detectors.slow.expire(now)
                     last_slow_expire = now
@@ -268,6 +296,7 @@ def run(config_path: Path, loader_path: Path, packets: bool = True) -> int:
             "flow_evictions": dict(table.counters.flow_evictions),
             "source_evictions": table.counters.source_evictions,
             "fragment_evictions": detectors.fragment.reassembler.evicted,
+            "log_errors": _event_log.counters.errors if _event_log else 0,
         }
     )
     return 0

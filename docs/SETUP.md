@@ -13,7 +13,7 @@ Contents: [Lab at a glance](#the-lab-at-a-glance) · [Quick reference](#quick-re
 [pwdog-attacker](#pwdog-attacker-kali) · [Lab network](#the-lab-network) ·
 [Git and GitHub](#git-and-github) · [Pull requests](#pull-requests) ·
 [Python environment](#python-environment) · [eBPF toolchain](#ebpf-toolchain) ·
-[Environment check](#environment-check-make-verify) · [Build and run](#build-and-run-the-sensor) · [Scan harness](#scan-harness) · [Troubleshooting](#troubleshooting) ·
+[Environment check](#environment-check-make-verify) · [Build and run](#build-and-run-the-sensor) · [Logs](#logs) · [Scan harness](#scan-harness) · [Troubleshooting](#troubleshooting) ·
 [Coming setups](#coming-setups)
 
 Words in `<angle brackets>` are placeholders: replace them, brackets included.
@@ -448,6 +448,34 @@ never touches `ens160`.
 | `"xdp_mode":"generic"` | The card isn't vmxnet3: `make verify IFACE=ens160` |
 | No `packet` lines during a scan | Scanning the wrong address, or Kali's lab card is down: `ping -c 3 10.10.10.10` from Kali |
 
+## Logs
+
+**Why.** Alerts on screen vanish when the terminal closes. The sensor also
+writes every record to `logs/` in the repo folder (Phase 5):
+`detected_scans.log` (alerts), `tool_logs.log` (start/stop, loader status),
+`blocked_ips.log` (enforcement, from Phase 9), `network_logs.log` (only with
+`"raw_events": true`), and the database `logs.db`.
+
+**Steps.** Nothing to set up: `make run` or `make run-log` creates `logs/`.
+To look at it:
+
+    make logs
+
+This prints counts by type and severity, checks the hash chain, and shows the
+10 newest events. For more:
+
+    .venv/bin/python -m pwdog.logs query --type syn_scan --since 1h
+    .venv/bin/python -m pwdog.logs query --severity high
+    .venv/bin/python -m pwdog.logs verify
+
+**You should see** `OK: <n> rows, chain intact` from `verify`.
+
+| You see | Fix |
+|---|---|
+| `pwdog: logs is world-writable` | `chmod 750 logs` |
+| `TAMPERED: row …` | A stored record was edited or deleted. Keep the database as evidence and start a fresh `logs/` |
+| `no log database at …` | The sensor hasn't run from this folder yet, or use `--dir` |
+
 ## Scan harness
 
 **Why.** A detector is only as good as the attacks you've checked it against.
@@ -569,6 +597,7 @@ Each lands here as its own section when its phase starts.
 | eBPF toolchain | Added 2026-12-08 | clang, libbpf, bpftool |
 | Environment check | Added 2026-12-08 | `make verify`, `make env-report` |
 | Pull requests | Added 2026-12-08 | Testing a branch, merging |
+| Logs | Added 2026-12-09 | `logs/`, `make logs`, query and verify |
 | Scan harness | Added 2026-12-08, Phase 3/4 scenarios 2026-12-09 | Nineteen scenarios from Kali, DNS listener, `make run-log`, `make score`, hands-off runs over SSH |
 | Build and run the sensor | Added 2026-12-08 | `make bpf`, `make install-loader` (capabilities instead of root), `make run`, `make test-bpf` |
 | Test harness | Phase 2 | Running scans from Kali and reading results |
