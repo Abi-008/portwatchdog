@@ -15,10 +15,14 @@ requires-python = ">=3.12"
 # No runtime dependencies yet. Each one is added in the phase that needs it,
 # with the reason recorded in ARCHITECTURE.md, so the attack surface of the
 # sensor (which runs with network capabilities) stays auditable.
-dependencies = []
+#   maxminddb (Phase 6): reads the offline GeoIP database; maintained by
+#   MaxMind, the format's author. Parsing that binary format ourselves would
+#   be more attack surface, not less.
+dependencies = ["maxminddb>=2.5"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+# mmdb-writer builds tiny GeoIP databases for the tests.
+dev = ["pytest>=8", "ruff>=0.6", "mmdb-writer>=0.2"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -115,6 +115,8 @@ Two rules that keep the lab safe: **aim scans only at 10.10.10.10**, and
 | `sudo bpftool prog show` · `sudo bpftool map show` | List loaded BPF programs · maps |
 | `make bpf` · `make install-loader` · `make run` | Build · install with capabilities · run the sensor |
 | `make run-log` · `make score` | Sensor with alerts saved · score a harness run |
+| `make logs` · `make profiles` | Log summary and chain check · attacker profiles, worst first |
+| `make geoip` | Download the free offline GeoIP databases (monthly) |
 | `sudo python3 scripts/harness.py run --target 10.10.10.10` | (Kali) Run the scan scenarios |
 | `getcap /usr/local/libexec/pwdog/pwdog-loader` | Show the loader's capabilities |
 
@@ -587,6 +589,41 @@ loader C code, you run one line yourself: `make install-loader test-bpf`.
 | `Permission denied (publickey)` | This machine's key isn't on GitHub | Redo "Once per machine" |
 | Anything else | — | Paste the exact command and full output into the PWD project |
 
+## Attacker profiles and GeoIP
+
+**Why.** Each source that triggers an alert gets a profile (Phase 6): what it
+did, when, a threat score that fades when it stops, whether its address is
+proven (completed a handshake), an OS hint from its TTL, and, for internet
+addresses, where it is. Locations come from a database file on disk, so no
+attacker address is ever sent to an outside service.
+
+**Steps.** Once, and then about monthly (DB-IP publishes a new file each
+month). No sudo, no account:
+
+    make install
+    make geoip
+
+`make install` adds the `maxminddb` library the profiler reads the files
+with; `make geoip` downloads `geoip/dbip-city-lite.mmdb` and
+`geoip/dbip-asn-lite.mmdb` (DB-IP Lite, CC BY 4.0: "IP Geolocation by
+DB-IP"). `config/config.json` already points at them. After a scan:
+
+    make profiles
+    .venv/bin/python -m pwdog.profiles show 10.10.10.20
+
+**You should see** one line per source, highest threat score first. Lab
+addresses show `private` under "where": they are RFC 1918 and have no
+location, which is correct. Real places appear on an internet-facing sensor.
+The profiles live in `logs/attacker_profiles.json`.
+
+| You see | Fix |
+|---|---|
+| `profiler_warning … GeoIP database not used: geoip/…: No such file` | Run `make geoip` (the sensor still runs, without locations) |
+| `GeoIP disabled: the maxminddb package is not installed` | `make install` |
+| `could not download dbip-city-lite` | Check the internet card (ens33) is up: `curl -I https://download.db-ip.com` |
+| `profile store unreadable …; moved to …corrupt-…` | The file was damaged; it was kept for inspection and a fresh one started |
+| `no profile store at logs/attacker_profiles.json` | No alerts yet, or run from the repo folder |
+
 ## Coming setups
 
 Each lands here as its own section when its phase starts.
@@ -598,6 +635,7 @@ Each lands here as its own section when its phase starts.
 | Environment check | Added 2026-12-08 | `make verify`, `make env-report` |
 | Pull requests | Added 2026-12-08 | Testing a branch, merging |
 | Logs | Added 2026-12-09 | `logs/`, `make logs`, query and verify |
+| Attacker profiles and GeoIP | Added 2026-12-09 | `make geoip`, `make profiles`, `pwdog.profiles show` |
 | Scan harness | Added 2026-12-08, Phase 3/4 scenarios 2026-12-09 | Nineteen scenarios from Kali, DNS listener, `make run-log`, `make score`, hands-off runs over SSH |
 | Build and run the sensor | Added 2026-12-08 | `make bpf`, `make install-loader` (capabilities instead of root), `make run`, `make test-bpf` |
 | Test harness | Phase 2 | Running scans from Kali and reading results |

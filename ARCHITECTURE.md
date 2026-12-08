@@ -53,6 +53,9 @@ Planned module layout (built phase by phase, not all at once):
 | `src/pwdog/app_detector.py` | DNS (AXFR/ANY/version) and HTTP (tools, paths, sweeps, spoof headers) recon | 4 |
 | `src/pwdog/logger.py` | Event classification, JSONL files, SQLite `logs.db`, rotation, retention, hash chain | 5 |
 | `src/pwdog/logs.py` | Read-only log query tool (`tail`, `query`, `stats`, `verify`) | 5 |
+| `src/pwdog/profiler.py` | Attacker profiles: decaying threat score, reputation, identity, offline GeoIP, passive OS hint | 6 |
+| `src/pwdog/profiles.py` | Read-only profile viewer (`list`, `show`) | 6 |
+| `scripts/fetch_geoip.sh` | Download DB-IP Lite GeoIP databases (`make geoip`) | 6 |
 | `scripts/dns_listener.py` | Lab DNS server that refuses everything (harness target for AXFR) | 4 |
 | `src/pwdog/gate.py` | Verification-gated enforcement | 9 (pulled ahead) |
 | `scripts/verify_env.sh` | Environment check behind `make verify` | 0 |
@@ -80,6 +83,10 @@ Each row is a deliberate deviation from the original architecture, with the reas
 | User-Agent and header checks only | Also recon paths and directory-sweep rate, with static assets excluded | Tools fake User-Agents; they can't avoid asking for the paths they guess | ADR-0015 |
 | Logs and SQLite rows anyone with access could edit unnoticed | SHA-256 hash chain over every row, verifiable; anchor survives retention | Logs are evidence for blocks (ADR-0005); edits and deletions become visible | ADR-0016 |
 | Log paths opened as given | O_NOFOLLOW, 0640/0750, refuse world-writable or symlinked log dir | Symlink planting can't redirect writes; others can't swap the logs | ADR-0016 |
+| ipinfo.io lookup for every new attacker IP | Offline DB-IP Lite MMDB lookups; private addresses get a scope, never a guess | No attacker data to a third party; spoofed-source floods can't burn an API quota; works offline | ADR-0017 |
+| threat_score only grows; one number | Score decays (24 h half-life); identity (handshake-verified) kept as a separate field | Reassigned addresses fade; Phase 9 needs "how bad" and "is it real" as two answers | ADR-0017 |
+| "OS fingerprint" from ipinfo.io (it has none) | Passive initial-TTL estimate + raw-packet tool hints, labelled with confidence | Real signal from packets we already see; honest about TTL being forgeable | ADR-0017 |
+| Unbounded `attacker_profiles.json`, rewritten in place | Capped store, lowest-score eviction, atomic 0640 writes, strict load, corrupt file set aside | Floods can't evict the real attacker or fill memory; a crash can't leave half a file | ADR-0017 |
 | Runs as root | Exactly `CAP_BPF` + `CAP_NET_ADMIN` + `CAP_PERFMON`; no `CAP_NET_RAW` (XDP needs no raw socket) | Least privilege; fixes v1's "requires root" limitation | ADR-0010 |
 | Flat `src/pwdog-tool/` scripts | Installable `src/pwdog/` package (`pip install -e .`) | Importable, testable, versioned; module names kept 1:1 | Phase 0 |
 | No environment checks | `make verify` checks kernel, BTF, NIC driver, toolchain | Those facts decide the XDP toolchain; fail early, not mid-build | Phase 0 |
@@ -255,3 +262,34 @@ Each row is a deliberate deviation from the original architecture, with the reas
 - **Known limits.** Truncation of the newest rows, or a full chain rewrite,
   by someone with write access needs off-host copies (Phase 10/12).
 
+
+### Phase 6: attacker profiler (`src/pwdog/profiler.py`, `src/pwdog/profiles.py`)
+
+- **Purpose.** One profile per alerting source: what it did and when, a
+  threat score and reputation, whether its address is proven, where it is,
+  and what it runs. The long view Phase 9's gate and a human need.
+- **Design (ADR-0017).** The sensor passes every alert to `Profiler.observe`
+  and stamps the alert with the source's `threat_score`, `reputation` and
+  `identity`. Score: severity weight (30/15/5), x2 for a new alert type,
+  exponential decay with a 24 h half-life, capped at 100; levels at 30 and
+  70 emit `reputation` events. Kernel-verified handshakes set `identity`.
+  Geo from offline DB-IP Lite files (`make geoip`); TTL/window samples give
+  a passive OS and tool hint. Saved atomically to
+  `logs/attacker_profiles.json`; `make profiles` shows it.
+- **Security notes.** No outbound lookups. Bounded store with lowest-score
+  eviction (spoofed floods can't push out the real attacker). `O_NOFOLLOW`,
+  0640, atomic rename, strict typed load; corrupt store moved aside.
+  GeoIP files must not be writable by others. Strings from the database are
+  length-capped.
+- **Tests.** `tests/test_profiler.py` (21 cases: scoring, decay, levels,
+  identity, eviction, bounds, OS hint, GeoIP on generated MMDB files,
+  persistence, symlink refusal, CLI), config validation, and the kernel
+  end-to-end test checking the alert's score, the reputation event and the
+  stored profile.
+- **Logging.** `reputation` events go to `detected_scans.log` and `logs.db`
+  as `reputation_change`; `profiler_warning` events (missing GeoIP, damaged
+  store, failed save) go to `tool_logs.log`. `stopped` reports profile
+  count and evictions.
+- **Known limits.** Lab addresses are private, so live geo is only seen on a
+  public sensor. DB-IP Lite is city-level and monthly. Whole-file JSON
+  rewrites suit thousands of profiles, not millions (SQLite then).

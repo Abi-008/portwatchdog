@@ -337,6 +337,16 @@ def test_sensor_raises_xmas_scan_alert_end_to_end(lab: dict[str, str], tmp_path:
     a = alerts[0]
     assert a["type"] == "xmas_scan" and a["src"] == ATTACKER_IP
     assert a["distinct_ports"] == 10 and a["allowlisted"] is False
+    # Phase 6: the alert carries its source's profile verdict, and the first
+    # medium alert of a new type (15 x 2 = 30) lifts the source to medium.
+    assert a["threat_score"] == 30.0 and a["reputation"] == "medium"
+    assert a["identity"] == "unverified"  # crafted probes: no handshake, spoofable
+    changes = [r for r in records if r.get("event") == "reputation"]
+    assert [(c["src"], c["from"], c["to"]) for c in changes] == [(ATTACKER_IP, "low", "medium")]
+    store = json.loads((tmp_path / "logs" / "attacker_profiles.json").read_text())
+    (prof,) = store["profiles"]
+    assert prof["ip"] == ATTACKER_IP and prof["scan_counts"] == {"xmas_scan": 1}
+    assert prof["geo"] == {"scope": "private"}
     # Phase 5: the same alert is persisted, classified and hash-chained.
     import sqlite3
 
@@ -344,11 +354,14 @@ def test_sensor_raises_xmas_scan_alert_end_to_end(lab: dict[str, str], tmp_path:
 
     db = sqlite3.connect(tmp_path / "logs" / "logs.db")
     rows = db.execute("SELECT type, severity FROM events WHERE category = 'scan'").fetchall()
-    assert rows == [("xmas_scan", "medium")]
+    assert rows == [("xmas_scan", "medium"), ("reputation_change", "medium")]
     assert {r[0] for r in db.execute("SELECT type FROM events")} >= {"started", "stopped"}
     assert verify_chain(db)[0]
     scans = (tmp_path / "logs" / "detected_scans.log").read_text().splitlines()
-    assert len(scans) == 1 and json.loads(scans[0])["type"] == "xmas_scan"
+    assert [json.loads(line).get("type", "reputation") for line in scans] == [
+        "xmas_scan",
+        "reputation",
+    ]
 
 
 def test_sensor_sees_through_fragment_evasion_end_to_end(

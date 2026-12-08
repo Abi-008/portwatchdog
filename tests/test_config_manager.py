@@ -193,3 +193,25 @@ def test_logging_validation(logging: object, msg: str) -> None:
 )
 def test_detection_validation(detection: object, msg: str) -> None:
     assert msg in "\n".join(problems_of(json.dumps(dict(MINIMAL, detection=detection))))
+
+
+def test_profiler_defaults_and_shipped_geoip_paths() -> None:
+    cfg = parse_config(json.dumps({"version": 1, "interface": "eth0"}))
+    assert cfg.profiler.enabled and cfg.profiler.half_life_hours == 24
+    assert cfg.profiler.geoip_city_db == ""  # no GeoIP unless configured
+
+
+@pytest.mark.parametrize(
+    "profiler,msg",
+    [
+        ({"half_life_hours": 0}, "profiler.half_life_hours"),
+        ({"max_profiles": True}, "profiler.max_profiles"),
+        ({"geoip_city_db": 5}, "profiler.geoip_city_db"),
+        ({"medium_score": 80, "high_score": 70}, "below profiler.high_score"),
+        ({"ipinfo_token": "x"}, "profiler.ipinfo_token"),
+        ([], "'profiler' must be an object"),
+    ],
+)
+def test_profiler_validation(profiler: object, msg: str) -> None:
+    probs = problems_of(json.dumps({"version": 1, "interface": "eth0", "profiler": profiler}))
+    assert any(msg in p for p in probs), probs
