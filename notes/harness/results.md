@@ -1,12 +1,13 @@
-# Harness results: Phase 5 event logger
+# Harness results: Phase 6 attacker profiler
 
 Run 2026-12-09 from pwdog-attacker (Kali, 10.10.10.20) against pwdog-dev
 (10.10.10.10, `ens160`, native XDP), sensor in `alert_only` mode with the
-default config, started with `make run-log` from the repo root so the
-logger wrote to `./logs`. Same 19 scenarios and lab services as Phase 4
-(`scripts/dns_listener.py` on :8053, `python3 -m http.server 8080`).
-Manifest: `run.json`. Scored with `make score`; the harness was driven from
-pwdog-dev over SSH. Detection is unchanged by the logger: 19/19 again.
+default config, `make run-log` from the repo root with an empty `logs/`
+(no `attacker_profiles.json`). GeoIP: DB-IP Lite City + ASN, 2026-12
+editions, fetched with `make geoip`. Same 19 scenarios and lab services as
+Phase 4/5. Manifest: `run.json`. Scored with `make score`; the harness was
+driven from pwdog-dev over SSH. This is run 2, after the two lab fixes
+below; run 1 also scored 19/19.
 
 | scenario | expected | sensor raised | result |
 |---|---|---|---|
@@ -32,22 +33,32 @@ pwdog-dev over SSH. Detection is unchanged by the logger: 19/19 again.
 
 19/19 scenarios passed
 
-## Logger checks (on this run's real data)
+## Profiler checks (on this run's real data)
 
 | check | result |
 |---|---|
-| `make logs`: verify | `OK: 59 rows, chain intact` (57 alerts + `started` + `stopped`) |
-| Every alert stored | 57 alert lines in `sensor.jsonl`, 57 `scan` rows in `logs.db`; per-type counts identical for all 17 types; each alert matched to its row by `wall` + `type`, 0 missing |
-| `detected_scans.log` | 57 lines = 57 scan rows; `tool_logs.log` 2 lines (start, stop); `network_logs.log` and `blocked_ips.log` empty (no raw events, no enforcement yet) |
-| Severity classes | high: recon paths, tiny fragments, overlaps, invalid flags, spoofed header, AXFR; medium: port scans, path sweeps, slow scan, scanner UA, version probe; low: ANY |
-| Permissions | `logs/` 0750; every file (`*.log`, `logs.db`, `-wal`, `-shm`) 0640 |
-| Tamper: edit | Copy of `logs.db`, row 39 (`dns_zone_transfer`) `src` changed 10.10.10.20 to 10.10.10.99: `TAMPERED: row 39: contents do not match its hash (edited)`, exit 1. The live database still verified OK |
-| Tamper: delete | Copy with row 30 deleted: `TAMPERED: row 31: chain broken (a row before it was removed or edited)`, exit 1 |
-| Tamper: truncate | Copy with the newest 2 rows deleted: `OK: 57 rows, chain intact`. Not detected, as ADR-0016 states: a hash chain proves the rows it has are unaltered, not that none were cut from the end. Needs the head hash kept off the host (planned with log shipping) |
-| Rotation | Sensor re-run with `max_bytes` 65536, `backups` 3, `raw_events` on, `dir` /tmp/pwdog-rot, scenarios `syn,fin,dirb`: `network_logs.log` plus `.1`, `.2`, `.3`, each under 64 KiB (65352 to 65376 bytes); older copies dropped as configured. Rotated files 0640. Database: 6012 rows (5035 packets, 961 verified handshakes, 14 alerts, start/stop), chain intact |
-| Retention | Not exercised live (needs 30-day-old data); covered by `test_prune_keeps_chain_verifiable` and `test_prune_removes_old_rotated_files` |
+| GeoIP lookups | 8.8.8.8: US, Mountain View, California, AS15169 Google LLC. 1.1.1.1: AU, Sydney, New South Wales, AS13335 Cloudflare. 10.10.10.20: `{"scope": "private"}`, no location invented. No warnings |
+| `started` record | `"profiles": 0`, `"geoip": "DBIP-City-Lite 2026-12-01 + DBIP-ASN-Lite (compat=GeoLite2-ASN) 2026-12-01"` |
+| Profile count | 1 (10.10.10.20), 0 evictions |
+| Reputation | `high`, threat score 100.0 (capped), peak 100.0 |
+| scan_counts | Identical to the per-type alert counts in `sensor.jsonl`: 57 alerts, 17 types. `scans` keeps the newest 50 (`history`) |
+| Reputation events | 2: low to medium on `slow_scan` (30.0, first of its kind), medium to high on `tiny_fragment` (90.0). No demotions during the run |
+| Identity | `verified` at the `dns_axfr` scenario: `dig AXFR` runs over TCP, the first completed handshake from Kali. (The `connect` scan hits closed ports 101-400, so it completes none; `dirb`, `nikto` and `benign` add more later.) 9981 `verified` events in the run |
+| Geo | `{"scope": "private"}` |
+| os_hint | initial TTL 64, 0 hops, "Linux, macOS or BSD", confidence low; tool hint "crafted packets: TTL varies per probe (a real stack uses one)": 24 distinct TTLs from 37 to 64 (nmap's raw probes randomise TTL, Kali's own stack sends 64). Windows seen: 512, 1024 (crafted), 64240 (Linux stack) |
+| Store file | `logs/attacker_profiles.json` 0640 in a 0750 `logs/` |
+| Restart | Sensor restarted on the same store: `started` reports `"profiles": 1`; `profiles show` gives the same 57 alerts, high, verified, 100.0 |
 
-Note from the rotation run: with `raw_events` on, the database grew to
-3.2 MB for about 6000 events from three short scans, while the files stayed
-capped by rotation. The database itself has no size cap, only time-based
-retention, which is why `raw_events` defaults to off.
+## Lab findings fixed (run 1)
+
+1. **Reputation flapped on a threshold.** `slow_scan` scores 15 x 2 (first
+   of its kind) = 30, exactly `medium_score`. On the next save cycle decay
+   had taken it to 29.9997, and run 1 logged `medium -> low`, "score
+   decayed", `threat_score` 30.0, with no timestamp. Fix: hysteresis, so a
+   level drops only 10% below its threshold (27 / 63), and decay events
+   carry `wall`. Run 2 shows no demotion. Test
+   `test_score_on_a_threshold_does_not_flap`.
+2. **GeoIP provenance named only the ASN database**, so city and country
+   were credited to it. It now names both (see `started` above).
+
+Details: ADR-0017, "Lab findings".
