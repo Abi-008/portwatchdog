@@ -1,0 +1,443 @@
+# PortWatchdog setup reference
+
+Every setup and command the PortWatchdog lab needs, in one place. Open it
+whenever you set something up or forget a command. **Rule: every new setup is
+added here as its own section** (why, steps, what you should see, fixes), and
+its commands join the quick reference. This file replaces the "PWD lab
+handbook" doc from October; the doc is no longer updated.
+
+Last updated: 2026-12-08 (moved into the repo; added Phase 0 checks, eBPF toolchain, pull requests).
+
+Contents: [Lab at a glance](#the-lab-at-a-glance) · [Quick reference](#quick-reference) ·
+[VMware](#vmware-workstation) · [pwdog-dev](#pwdog-dev-ubuntu-2404) ·
+[pwdog-attacker](#pwdog-attacker-kali) · [Lab network](#the-lab-network) ·
+[Git and GitHub](#git-and-github) · [Pull requests](#pull-requests) ·
+[Python environment](#python-environment) · [eBPF toolchain](#ebpf-toolchain) ·
+[Environment check](#environment-check-make-verify) · [Troubleshooting](#troubleshooting) ·
+[Coming setups](#coming-setups)
+
+Words in `<angle brackets>` are placeholders: replace them, brackets included.
+
+## The lab at a glance
+
+Two VMs on your laptop share one private cable, and GitHub holds the online copy of the code.
+
+| Machine | Job | System | Lab address | Network cards | Repo folder |
+|---|---|---|---|---|---|
+| pwdog-dev | Runs PortWatchdog (the defender) | Ubuntu 24.04.5 Desktop | 10.10.10.10/24 | 1: NAT · 2: LAN segment pwdog-lab, **vmxnet3** | `/home/abi/code/portwatchdog` |
+| pwdog-attacker | Runs nmap, hping3, the test harness | Kali (your existing VM) | 10.10.10.20/24 | 1: NAT · 2: LAN segment pwdog-lab | `~/code/portwatchdog` |
+| GitHub | Online copy of the code | — | github.com/Abi-008/portwatchdog | — | — |
+| Your laptop | Hosts both VMs in VMware Workstation | Windows 11 | not on pwdog-lab | — | — |
+
+Two rules that keep the lab safe: **aim scans only at 10.10.10.10**, and
+**disconnect Kali's NAT card before any scan test** (see VMware below).
+
+## Quick reference
+
+**Keys**
+
+| Keys | What they do |
+|---|---|
+| Ctrl+Alt+T | Open a terminal (Ubuntu) |
+| Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste inside a terminal |
+| Tab | Finish a file or folder name |
+| ↑ | Bring back the last command |
+| Ctrl+C | Stop the running command |
+| Ctrl+Alt | Free your mouse from a VMware window |
+
+**Files and folders**
+
+| Command | What it does |
+|---|---|
+| `pwd` | Print the folder you're in |
+| `ls` · `ls -a` | List this folder · including hidden files |
+| `cd <folder>` · `cd ..` · `cd ~` | Go into a folder · up one level · home |
+| `mkdir -p <a/b>` | Make folders, parents included |
+| `cat <file>` | Print a file |
+| `<command> \| tee <file>` | Show output and save it to a file |
+| `gnome-text-editor <file> &` | Open a file in Ubuntu's text editor |
+
+**System and packages**
+
+| Command | What it does |
+|---|---|
+| `sudo <command>` | Run one command as administrator |
+| `sudo apt update` | Refresh the list of available versions |
+| `sudo apt full-upgrade -y` | Install every available update |
+| `sudo apt install -y <names>` | Install programs |
+| `sudo reboot` · `sudo poweroff` | Restart · shut down |
+| `lsb_release -d` · `uname -r` | Ubuntu/Kali version · kernel version |
+
+**Network**
+
+| Command | What it does |
+|---|---|
+| `ip -br addr` | One line per network card, with its address |
+| `ethtool -i <card>` | Show a card's driver (expect `vmxnet3` on pwdog-dev's lab card) |
+| `sudo nmcli connection add type ethernet ifname <card> con-name pwdog-lab ipv4.method manual ipv4.addresses <address>/24` | Save a fixed address for a card |
+| `sudo nmcli connection up pwdog-lab` | Switch that setting on |
+| `nmcli connection show` · `sudo nmcli connection delete pwdog-lab` | List saved settings · remove one to redo it |
+| `ping -c 3 <address>` | Send three "are you there?" packets |
+
+**Git**
+
+| Command | What it does |
+|---|---|
+| `git clone <ssh address>` | Download a repo and its history |
+| `git status` | Look: what changed? |
+| `git add .` · `git add <file>` | Pack: everything · one file |
+| `git commit -m "<what you did>"` | Seal: save a labelled snapshot |
+| `git push` · `git pull` | Ship to GitHub · download from GitHub |
+| `git log --oneline` · `git diff` | List snapshots · show changed lines before packing |
+| `git switch <branch>` · `git branch -a` | Move to a branch · list branches |
+| `git fetch origin` | Download new branches and commits without changing your files |
+| `git restore <file>` | Throw away unpacked changes to one file |
+
+**Python and project**
+
+| Command | What it does |
+|---|---|
+| `make help` | List the project's commands |
+| `make install` | Create `.venv` if needed and install pwdog + test tools into it |
+| `make test` · `make lint` | Run the tests · run the static checks |
+| `make verify IFACE=<card>` | Check kernel, BTF, NIC driver, BPF toolchain |
+| `make env-report IFACE=<card>` | Same, saved to `notes/env-report.txt` |
+| `source .venv/bin/activate` · `deactivate` | Enter · leave the venv (once per terminal) |
+| `pytest <file> -k <word>` | Run only matching tests (venv active) |
+| `tar -tzvf <file>.tar.gz` · `tar -xzvf <file>.tar.gz` | List an archive first · then unpack it |
+
+**eBPF**
+
+| Command | What it does |
+|---|---|
+| `bpftool version` | Check bpftool works for the running kernel |
+| `ls -l /sys/kernel/btf/vmlinux` | Check the kernel ships BTF |
+| `sudo bpftool prog show` · `sudo bpftool map show` | List loaded BPF programs · maps |
+
+Memory hooks: where am I (`pwd`), what's here (`ls`), go there (`cd`) · look, pack, seal, ship (`status`, `add`, `commit`, `push`).
+
+## VMware Workstation
+
+VMware is a hypervisor: a program that pretends to be a whole computer (CPU,
+memory, disk, network cards) so another operating system can run in a window.
+Each pretend computer is a virtual machine (VM).
+
+### Create the pwdog-dev VM
+
+1. File → New Virtual Machine → Typical → Next.
+2. **I will install the operating system later** → Next. This skips Easy Install, which picks the username for you and can leave it without admin rights.
+3. Guest OS Linux, version Ubuntu 64-bit → Next. Name `pwdog-dev` → Next.
+4. Disk 40 GB, Split virtual disk into multiple files → Next.
+5. Customize Hardware: Memory 6144 MB (4096 on an 8 GB laptop) · Processors 4 · CD/DVD → Use ISO image → the Ubuntu .iso · Network Adapter → NAT.
+6. Add the lab card (next recipe), then Close → Finish.
+
+### Add a card on the lab cable (any VM)
+
+VM powered off → VM → Settings → Add… → Network Adapter → Finish → select it →
+**LAN segment**. First time only: LAN Segments… → Add → `pwdog-lab` → OK. Pick pwdog-lab → OK.
+
+NAT reaches the internet through your laptop, like a phone hotspot. A LAN
+segment is a private cable only the VMs you plug in share: no internet, no
+router handing out addresses, Windows isn't on it.
+
+### Make pwdog-dev's lab card vmxnet3 (the .vmx edit)
+
+**Why.** XDP runs inside the network card's driver. VMware's default card
+(`e1000`) has no XDP support; its paravirtual card, `vmxnet3`, has native XDP
+since Linux 6.6. The menus don't offer a card type, so it goes in the settings file.
+
+1. Power the VM off and **close VMware completely** (an open VMware can overwrite the file).
+2. File Explorer → `Documents\Virtual Machines\pwdog-dev\` → right-click `pwdog-dev.vmx` → Open with → Notepad.
+3. Lines starting `ethernet1.` describe the second card. Change `ethernet1.virtualDev = "e1000"` to the line below, or add it at the end if missing:
+   ```
+   ethernet1.virtualDev = "vmxnet3"
+   ```
+4. Ctrl+S, close Notepad, reopen VMware. Check inside Ubuntu with `ethtool -i <card>` → `driver: vmxnet3`.
+
+### Cut or restore a card while the VM runs
+
+VM → Removable Devices → Network Adapter → Disconnect (or Connect). Use it on
+Kali's NAT card before every scan test so the attacker reaches only the lab.
+
+### Snapshots
+
+A snapshot freezes the whole VM so you can return to that moment: a git commit
+for a whole machine. Take: VM → Snapshot → Take Snapshot. Return: VM → Snapshot
+→ Revert, or Snapshot Manager. Existing: `clean-install`, `lab-ready`. Take one
+before any risky change. **Push before you revert**: reverting throws away
+unpushed code on that VM.
+
+### Power
+
+Shut Down Guest (or `sudo poweroff`) is a normal shutdown, use this. Power Off
+pulls the plug, only if frozen. Suspend is closing a laptop lid.
+
+## pwdog-dev: Ubuntu 24.04
+
+**Why 24.04 and not 26.04:** 26.04's desktop is Wayland-only, which breaks the
+planned notifier; it swaps core commands for Rust rewrites; the eBPF material
+we rely on targets 24.04. 24.04 gets security updates until 2029.
+
+### Install
+
+Download from releases.ubuntu.com/24.04 → 64-bit PC (AMD64) desktop image (not
+the big button on ubuntu.com, which gives 26.04). Power on → Try or Install
+Ubuntu → Interactive installation → Default selection → Erase disk (the VM's
+virtual disk only) → name Abi, computer `pwdog-dev`, user `abi` → Kolkata → Install → Restart.
+
+### First setup
+
+```bash
+sudo apt update && sudo apt full-upgrade -y   # every update, then
+sudo reboot                                    # restart into the new kernel
+lsb_release -d                                 # expect: Ubuntu 24.04.x LTS
+# git: version control · python3-venv/pip: per-project Python libraries
+# build-essential: C compiler · ethtool: card details · tcpdump: print packets · curl: downloads
+sudo apt install -y git python3-venv python3-pip build-essential ethtool tcpdump curl
+```
+
+Then snapshot `clean-install`.
+
+## pwdog-attacker: Kali
+
+Your existing Kali VM keeps everything; it only gains a lab card (recipe above,
+default card type is fine: the attacker doesn't run XDP). If you still log in
+with kali/kali, run `passwd` now. Tools:
+
+```bash
+nmap --version && hping3 --version     # both should print a version
+sudo apt install -y nmap hping3        # only if one is missing
+```
+
+Kali is rolling-release: updates are big, never start one right before a test.
+
+## The lab network
+
+An IP address is a machine's address on a network. `/24` means the first three
+numbers name the network and the last names the machine, so 10.10.10.10 and
+10.10.10.20 can talk directly. A LAN segment has no router (no DHCP), and the
+test harness needs the victim at the same address every run, so we fix them by hand.
+
+**Find the lab card:** `ip -br addr`. Ignore `lo`; the NAT card has a 192.168.x.x
+address; the lab card is the other one (pwdog-dev: like `ens37` or `ens160`,
+Kali: usually `eth1`).
+
+```bash
+# pwdog-dev (use your card name in place of ens37)
+sudo nmcli connection add type ethernet ifname ens37 con-name pwdog-lab \
+     ipv4.method manual ipv4.addresses 10.10.10.10/24
+sudo nmcli connection up pwdog-lab     # comes back by itself after every restart
+
+# Kali (use your card name in place of eth1)
+sudo nmcli connection add type ethernet ifname eth1 con-name pwdog-lab \
+     ipv4.method manual ipv4.addresses 10.10.10.20/24
+sudo nmcli connection up pwdog-lab
+```
+
+**You should see:** `Connection successfully activated`; `ip -br addr` shows the
+address; from Kali, `ping -c 3 10.10.10.10` ends with `0% packet loss`.
+Wrong card or address: `sudo nmcli connection delete pwdog-lab` and add it again.
+
+## Git and GitHub
+
+Git saves snapshots (commits) of a folder so you can see what changed and go
+back. GitHub keeps a copy online. `origin` is git's nickname for the GitHub
+copy; `main` is the main line of history.
+
+### Once per machine
+
+```bash
+git config --global user.name "Abinesh G"
+git config --global user.email "<id>+Abi-008@users.noreply.github.com"   # GitHub → Settings → Emails
+ssh-keygen -t ed25519 -C "pwdog-dev"    # Enter for default file, then a passphrase
+cat ~/.ssh/id_ed25519.pub               # the PUBLIC half: paste into GitHub → Settings → SSH keys
+ssh -T git@github.com                   # expect: Hi Abi-008! You've successfully authenticated
+```
+
+One key per machine, so a compromised VM costs only its own key. The private key
+never leaves the machine; GitHub sends a challenge only it can answer.
+
+### Get the repo onto a machine
+
+```bash
+mkdir -p ~/code && cd ~/code
+git clone git@github.com:Abi-008/portwatchdog.git
+cd portwatchdog
+```
+
+### The daily loop
+
+```bash
+git pull                       # sit down: get what the other VM pushed
+# ... work ...
+git status                     # look
+git add <files>                # pack
+git commit -m "Phase N: <what changed>"   # seal
+git push                       # stand up: ship
+```
+
+## Pull requests
+
+**Why.** From now on, changes arrive as a *branch* plus a *pull request* (PR)
+instead of straight onto `main`. A branch is a separate line of commits; `main`
+is untouched until you merge. The PR page on GitHub shows every changed line
+and lets you comment before anything lands. This is how professional teams
+review code, and a reviewed history reads well to an interviewer.
+
+### Try a PR's branch on pwdog-dev before merging
+
+```bash
+cd ~/code/portwatchdog
+git fetch origin                          # download new branches; your files don't change
+git switch <branch-name>                  # the branch named on the PR page
+make install && make test                 # install and run the tests
+make verify IFACE=<card>                  # environment check (see below)
+```
+
+### Merge it
+
+On the PR page → **Merge pull request** → Confirm. Then on each VM:
+
+```bash
+git switch main
+git pull                                  # main now has the merged work
+```
+
+**Fixes:** `error: pathspec '<branch>' did not match` → run `git fetch origin`
+first. `Your local changes would be overwritten` → `git status`, then commit or
+`git restore <file>` the change before switching.
+
+## Python environment
+
+A virtual environment (`.venv` inside the repo) is a private folder of Python
+libraries for one project, so installing pytest can't break Ubuntu's own Python
+tools. It's in `.gitignore`, never committed.
+
+```bash
+sudo apt install -y python3-venv          # once per machine (already in First setup)
+make install                              # creates .venv, installs pwdog editable + pytest + ruff
+make test                                 # expect: all passed
+```
+
+`make` calls `.venv/bin/python` directly, so no activation is needed for make
+targets. To run `pytest` or `python` by hand, `source .venv/bin/activate` first.
+
+**Editable install** (`pip install -e .`) means Python imports `pwdog` straight
+from `src/pwdog/`, so your edits take effect without reinstalling.
+
+| You see | Fix |
+|---|---|
+| `error: externally-managed-environment` | You ran pip outside the venv: use `make install` |
+| `ModuleNotFoundError: No module named 'pwdog'` | `make install` never ran on this machine |
+| `.venv/bin/python: No such file` on `make test` | Run `make install` once |
+
+## eBPF toolchain
+
+**Why.** The kernel half of PortWatchdog is an XDP program written in C. It is
+compiled not to x86 machine code but to BPF bytecode, which the kernel's
+verifier checks and its JIT compiler turns into native code. That needs:
+
+| Package | Gives you | Why we need it |
+|---|---|---|
+| `clang` | C compiler with a BPF backend (`clang -target bpf`) | Builds the XDP program |
+| `llvm` | `llvm-strip` and friends | Strips debug sections from the BPF object |
+| `libbpf-dev` | `bpf_helpers.h`, `bpf_endian.h`, the libbpf loader library | Helper declarations for BPF C; loading programs and maps |
+| `linux-tools-common`, `linux-tools-$(uname -r)`, `linux-tools-generic` | `bpftool` for this kernel (and future ones) | Generates `vmlinux.h` from BTF; inspects loaded programs and maps |
+| `libcap2-bin` | `setcap`, `getcap` | Running without root (Phase 1) |
+
+```bash
+sudo apt update
+sudo apt install -y clang llvm libbpf-dev libcap2-bin \
+     linux-tools-common linux-tools-generic linux-tools-$(uname -r)
+bpftool version          # expect: bpftool v7.x … using libbpf v1.x
+```
+
+`$(uname -r)` is replaced by your running kernel's version before the command
+runs, so you get the bpftool built for exactly this kernel.
+`linux-tools-generic` keeps it matched after future kernel updates.
+
+| You see | Fix |
+|---|---|
+| `WARNING: bpftool not found for kernel …` | `sudo apt install -y linux-tools-$(uname -r)` (a kernel update since you installed) |
+| `E: Unable to locate package linux-tools-…` | `sudo apt update` first; if still missing, you're on a non-Ubuntu kernel: `uname -r` and tell Claude |
+| Later, when compiling: `'asm/types.h' file not found` | `sudo apt install -y gcc-multilib` |
+
+## Environment check: `make verify`
+
+**Why.** Three facts about pwdog-dev decide how the kernel side is built:
+
+- **Kernel version.** 5.8 added `CAP_BPF` (run without root) and the BPF ring
+  buffer (how XDP hands events to Python). 6.6 added native XDP to vmxnet3.
+- **BTF** (`/sys/kernel/btf/vmlinux`). The kernel's description of its own
+  data structures. With it, one compiled program adjusts its struct offsets to
+  whatever kernel loads it (CO-RE: compile once, run everywhere). Without it,
+  you need kernel headers and a rebuild per kernel.
+- **NIC driver.** Native XDP runs inside the driver before the kernel allocates
+  its packet structure (`sk_buff`). Without driver support the kernel falls
+  back to *generic* XDP, which runs after that allocation and loses most of the speed.
+
+`make verify` checks those plus the toolchain. It only reads; it never needs sudo.
+
+```bash
+cd ~/code/portwatchdog
+ip -br addr                              # find the lab card's name (the 10.10.10.10 one)
+make verify IFACE=ens37                  # your card name; omit IFACE to auto-detect the 10.10.10.x card
+make env-report IFACE=ens37              # same, saved to notes/env-report.txt
+git add notes/env-report.txt
+git commit -m "Phase 0: environment report for pwdog-dev"
+git push
+```
+
+**You should see** on pwdog-dev, once the eBPF toolchain is installed:
+
+```
+[PASS] kernel     6.8.0-…-generic (>= 6.6: vmxnet3 native XDP available)
+[PASS] btf        /sys/kernel/btf/vmlinux present (… bytes): CO-RE builds will work
+[PASS] nic        ens37 driver vmxnet3: native XDP
+[PASS] clang      18.1.3
+…
+summary: 0 failed, 0 warnings
+```
+
+Each `[WARN]`/`[FAIL]` line is followed by a `fix:` line. Rerun after any
+kernel update or VM hardware change, and commit the new report.
+
+| You see | Meaning | Fix |
+|---|---|---|
+| `[WARN] nic … e1000 … generic mode only` | The .vmx edit didn't stick | Power off, close VMware, redo the .vmx edit |
+| `[FAIL] btf …` | Kernel built without BTF | Not your mistake: commit the report as is, it changes the toolchain |
+| `[FAIL] bpftool / libbpf / clang` | Toolchain not installed | Run the eBPF toolchain section |
+| `[WARN] venv` | You ran it without activating the venv | Harmless for `make verify` |
+| `[WARN] nic no interface given…` | No card has a 10.10.10.x address | Pass `IFACE=<card>`, or fix the lab network |
+
+## Troubleshooting
+
+| You see | Means | Fix |
+|---|---|---|
+| Mouse stuck in the VM | VMware grabbed it | Ctrl+Alt |
+| `Intel VT-x is disabled` | Virtualization off in BIOS | Tell Claude; change it together |
+| Screen doesn't resize | VMware Tools missing | `sudo apt install -y open-vm-tools-desktop`, reboot |
+| `abi is not in the sudoers file` | Easy Install set Ubuntu up | Recreate the VM with "install the OS later" |
+| `Could not get lock /var/lib/dpkg/lock-frontend` | Background updates | Wait 5–10 minutes, retry |
+| `command not found` | Not installed, or typo | Check spelling; `sudo apt install -y <name>` |
+| `ping` says `Destination Host Unreachable` | VMs not on the same cable | Both second cards on LAN segment pwdog-lab; check `ip -br addr` |
+| `git push` rejected … fetch first | The other VM pushed first | `git pull`, then `git push` |
+| `git push` asks for a username | Cloned with HTTPS | `git remote set-url origin git@github.com:Abi-008/portwatchdog.git` |
+| `Permission denied (publickey)` | This machine's key isn't on GitHub | Redo "Once per machine" |
+| Anything else | — | Paste the exact command and full output into the PWD project |
+
+## Coming setups
+
+Each lands here as its own section when its phase starts.
+
+| Setup | Status | Covers |
+|---|---|---|
+| Python environment | Added | venv, editable install, `make test` |
+| eBPF toolchain | Added 2026-12-08 | clang, libbpf, bpftool |
+| Environment check | Added 2026-12-08 | `make verify`, `make env-report` |
+| Pull requests | Added 2026-12-08 | Testing a branch, merging |
+| Running without root | Phase 1 | `CAP_NET_RAW`, `CAP_BPF`, `CAP_NET_ADMIN` via capabilities, not sudo |
+| Test harness | Phase 2 | Running scans from Kali and reading results |
+| VPS sensor | End of Phase 1 | Small cloud server, SSH lockdown, capture-only sensor |
+| systemd service | Phase 10 | Running PortWatchdog as a service |
+| Vagrant | After the cut | One-command lab for strangers |
