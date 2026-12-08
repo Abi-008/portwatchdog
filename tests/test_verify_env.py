@@ -43,6 +43,8 @@ class FakeMachine:
     btf: bool = True
     libbpf: bool = True
 
+    ip_output: str | None = None  # what a stub `ip -o -4 addr show dev X` prints
+
     def run(self, iface: str = "ens37") -> subprocess.CompletedProcess[str]:
         bindir = self.root / "bin"
         bindir.mkdir(exist_ok=True)
@@ -60,6 +62,11 @@ class FakeMachine:
                 )
             else:
                 stub.write_text(f"#!/bin/sh\ncat <<'X'\n{version}\nX\n")
+            stub.chmod(0o755)
+
+        if self.ip_output is not None:
+            stub = bindir / "ip"
+            stub.write_text(f"#!/bin/sh\ncat <<'X'\n{self.ip_output}\nX\n")
             stub.chmod(0o755)
 
         btf = self.root / "vmlinux"
@@ -190,6 +197,20 @@ def test_unknown_interface_fails(machine: FakeMachine) -> None:
     r = machine.run(iface="ens99")
     assert r.returncode == 1
     assert "does not exist" in line(r.stdout, "nic")
+
+
+def test_nat_card_instead_of_lab_card_warns(machine: FakeMachine) -> None:
+    """Passing the NAT card (192.168.x.x) by mistake must not pass silently."""
+    machine.ip_output = "2: ens37    inet 192.168.174.133/24 brd 192.168.174.255 scope global"
+    r = machine.run()
+    assert line(r.stdout, "lab").startswith("[WARN]")
+    assert "192.168.174.133/24" in r.stdout
+
+
+def test_lab_card_does_not_warn(machine: FakeMachine) -> None:
+    machine.ip_output = "3: ens37    inet 10.10.10.10/24 brd 10.10.10.255 scope global"
+    r = machine.run()
+    assert "[WARN]" not in r.stdout
 
 
 @pytest.mark.skipif(not shutil.which("shellcheck"), reason="shellcheck not installed")
