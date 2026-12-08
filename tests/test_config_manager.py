@@ -150,6 +150,9 @@ def test_detection_defaults_and_overrides() -> None:
     assert cfg.detection.signature.enabled and cfg.detection.signature.port_threshold == 10
     cfg = parse_config(json.dumps(dict(MINIMAL, detection={"signature": {"port_threshold": 25}})))
     assert cfg.detection.signature.port_threshold == 25
+    assert cfg.detection.slow_scan.port_threshold == 8
+    assert cfg.detection.slow_scan.window_seconds == 3600
+    assert cfg.detection.fragment.timeout_seconds == 30
 
 
 @pytest.mark.parametrize(
@@ -159,6 +162,10 @@ def test_detection_defaults_and_overrides() -> None:
         ({"signature": {"enabled": "yes"}}, "true or false"),
         ({"signature": {"treshold": 5}}, "detection.signature.treshold"),
         ({"behavioral": {}}, "detection.behavioral"),
+        ({"slow_scan": {"window_seconds": 10}}, "detection.slow_scan.window_seconds"),
+        ({"fragment": {"timeout_seconds": 0}}, "detection.fragment.timeout_seconds"),
+        ({"fragment": {"enabled": 1}}, "detection.fragment.enabled"),
+        ({"slow_scan": []}, "'detection.slow_scan' must be an object"),
         ([], "must be an object"),
     ],
 )

@@ -49,9 +49,11 @@ Planned module layout (built phase by phase, not all at once):
 | `src/pwdog/events.py` | Event schema v1 | 1–2 |
 | `src/pwdog/signature_scan_detector.py` | Flag-based scan classification | 2 |
 | `src/pwdog/slow_scan_detector.py` | Low-and-slow scans | 3 |
+| `src/pwdog/fragment_detector.py` | Tiny/overlapping fragments, hidden-header rebuild | 3 |
 | `src/pwdog/gate.py` | Verification-gated enforcement | 9 (pulled ahead) |
 | `scripts/verify_env.sh` | Environment check behind `make verify` | 0 |
-| `scripts/harness.py` | Scan test harness, run from the attacker VM | 2 |
+| `scripts/harness.py` | Scan test harness, run from the attacker VM | 2–3 |
+| `scripts/frag_probe.py` | Overlapping-fragment sender for the harness | 3 |
 
 ## Changes from v1 (interview material)
 
@@ -68,6 +70,8 @@ Each row is a deliberate deviation from the original architecture, with the reas
 | Per-IP state could be flushed by flooding | Tiered flow eviction + least-evidence source eviction | Memory is attacker-sized; plain LRU lets a scanner erase its own trail | ADR-0008 |
 | Python calls `portwall block-ip` via subprocess as root | Unprivileged Python talks to a capability-dropping C loader over a fixed 3-command protocol | No privileged parser of network input; crash fails open | ADR-0011 |
 | Signature detector classifies every packet, unbounded per-IP state | First packet of remote-started flows only, handshake-verified ports withdrawn, bounded LRU state | Fewer false positives; memory can't be exhausted | ADR-0012 |
+| Inter-arrival check in the same per-IP window | Separate hour-long ledger; alerts only for scans the rate detector missed; reports gap regularity | `-T1`/`-T0` scans caught without slowing the fast path or raising burst false positives | ADR-0013 |
+| Scapy reassembles fragments after capture | XDP reports each piece before the kernel reassembles; userspace flags tiny/overlapping pieces and rebuilds only the TCP header | Sees the evasion itself, and still classifies the scan it hid; no payload copies to flood | ADR-0014 |
 | Runs as root | Exactly `CAP_BPF` + `CAP_NET_ADMIN` + `CAP_PERFMON`; no `CAP_NET_RAW` (XDP needs no raw socket) | Least privilege; fixes v1's "requires root" limitation | ADR-0010 |
 | Flat `src/pwdog-tool/` scripts | Installable `src/pwdog/` package (`pip install -e .`) | Importable, testable, versioned; module names kept 1:1 | Phase 0 |
 | No environment checks | `make verify` checks kernel, BTF, NIC driver, toolchain | Those facts decide the XDP toolchain; fail early, not mid-build | Phase 0 |
@@ -141,8 +145,8 @@ Each row is a deliberate deviation from the original architecture, with the reas
   malformed and passed, never trusted. Blocks always expire. The stdin command
   protocol is fixed-form and length-limited; Python validates addresses and
   TTLs before sending, the loader validates again.
-- **Limits (tracked).** Ingress only; IPv6 extension headers not walked; one
-  VLAN tag; non-first fragments counted, not reassembled (Phase 3).
+- **Limits (tracked).** Ingress only; one VLAN tag. (Phase 3 added fragment
+  events and IPv6 extension-header walking.)
 - **Tests.** `tests/test_ingest.py` (strict parsing of loader output);
   `tests/test_bpf_integration.py`, 9 kernel tests in private network
   namespaces (`make test-bpf`).
@@ -170,3 +174,33 @@ Each row is a deliberate deviation from the original architecture, with the reas
   `wall` field for cross-VM scoring; `make run-log` saves them to
   `notes/harness/sensor.jsonl`.
 - **Known misses.** Slow scans (Phase 3), distributed scans, UDP scans (out of scope).
+
+### Phase 3: behavioral detection (`src/pwdog/slow_scan_detector.py`, `src/pwdog/fragment_detector.py`, `bpf/pwdog.bpf.c`)
+
+- **Purpose.** Catch the two classic ways around a rate/flag detector:
+  slow timing (`slow_scan`) and IP fragmentation (`tiny_fragment`,
+  `fragment_overlap`, plus the scan the fragments hid, marked
+  `via_fragments`).
+- **Design.** Slow scans (ADR-0013): hour-long per-source ledger, alerts only
+  for scans that span more than the fast window and never tripped the fast
+  detector; reports mean gap and its coefficient of variation. Fragments
+  (ADR-0014): XDP emits one `fragment` event per piece with 24 payload bytes;
+  userspace tracks piece ranges per datagram, flags tiny first fragments and
+  overlaps, and rebuilds TCP bytes 0..13 into a probe for Phases 2/3.
+- **Kernel changes.** Fragment events (IPv4, and IPv6 Fragment header);
+  IPv6 extension headers walked (≤6); TCP header bounded by the IP length,
+  which fixed Phase 1 reading Ethernet padding as flags in 8-byte first
+  fragments. New stat `ipv6_ext`; `fragments` now counts reported pieces.
+- **Security notes.** Fragment bytes cross to Python only as hex and are
+  length-checked again in `ingest.py`. All new state is bounded (sources,
+  ports, datagrams, pieces) and expires (30 s for fragments, 1 h for slow).
+  Still alert-only.
+- **Tests.** `tests/test_slow_scan_detector.py`, `tests/test_fragment_detector.py`,
+  new ingest/config cases; 16 kernel tests, including an end-to-end
+  `nmap -f`-shaped scan and an overlap through the real pipeline; harness
+  scenarios `slow`, `frag`, `overlap` (12 in total).
+- **Logging.** Slow alerts add `probe_types`, `mean_gap`, `gap_cv`;
+  fragment alerts add `datagrams`; `--packets` logs `fragment` records.
+- **Known misses.** Scans slower than one probe per 450 s (fewer than 8 in
+  an hour); distributed scans; overlaps beyond the first 24 bytes are still
+  flagged, but the rebuilt header uses the first copy.

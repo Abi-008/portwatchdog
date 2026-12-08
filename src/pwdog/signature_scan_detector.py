@@ -73,6 +73,20 @@ def classify(flags: int) -> ProbeType | None:
     return None  # e.g. SYN-ACK backscatter, RST, PSH-ACK mid-stream
 
 
+def probe_type(pkt: Packet, flow: Flow) -> ProbeType | None:
+    """The probe type of `pkt` if it opens a flow a remote started, else None.
+
+    Shared by the fast (signature) and slow detectors so both judge exactly
+    the same packets: a flow's first packet, sent by its initiator, on a flow
+    that is not ours and not kernel-verified.
+    """
+    if flow.packets != 1 or flow.initiator != pkt.src:
+        return None
+    if flow.state in (FlowState.LOCAL_INITIATED, FlowState.VERIFIED):
+        return None
+    return classify(pkt.flags)
+
+
 @dataclass
 class _Track:
     first_seen: float
@@ -97,9 +111,10 @@ class Alert:
     ttl_values: list[int]
     window_values: list[int]
     reason: str
+    extra: dict[str, object] = field(default_factory=dict)  # detector-specific evidence
 
     def as_dict(self) -> dict[str, object]:
-        return {
+        return self.extra | {
             "event": "alert",
             "type": self.type,
             "src": str(self.src),
@@ -123,11 +138,9 @@ class SignatureScanDetector:
         self, pkt: Packet, flow: Flow, ts: float, ttl: int = 0, window: int = 0
     ) -> Alert | None:
         """Feed one packet after the flow table has seen it. Returns an alert or None."""
-        if not self.cfg.enabled or flow.packets != 1 or flow.initiator != pkt.src:
+        if not self.cfg.enabled:
             return None
-        if flow.state in (FlowState.LOCAL_INITIATED, FlowState.VERIFIED):
-            return None
-        kind = classify(pkt.flags)
+        kind = probe_type(pkt, flow)
         if kind is None:
             return None
 

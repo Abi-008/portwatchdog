@@ -2,12 +2,43 @@
   "target": "10.10.10.10",
   "scenarios": [
     {
+      "name": "slow",
+      "expect": [
+        "slow_scan"
+      ],
+      "start": 1796762302.959955,
+      "end": 1796762513.7719128,
+      "rc": 0,
+      "what": "sneaky-timed SYN scan (-T1): 12 ports, one every 15 s, about 3 minutes"
+    },
+    {
+      "name": "frag",
+      "expect": [
+        "syn_scan",
+        "tiny_fragment"
+      ],
+      "start": 1796762516.7721193,
+      "end": 1796762517.4813418,
+      "rc": 0,
+      "what": "SYN scan hidden in 8-byte fragments (-f), 100 ports"
+    },
+    {
+      "name": "overlap",
+      "expect": [
+        "fragment_overlap"
+      ],
+      "start": 1796762520.4817362,
+      "end": 1796762521.1563396,
+      "rc": 0,
+      "what": "3 datagrams whose fragments overlap (RFC 3128 evasion)"
+    },
+    {
       "name": "syn",
       "expect": [
         "syn_scan"
       ],
-      "start": 1796742230.0666869,
-      "end": 1796742230.2815173,
+      "start": 1796762524.1565552,
+      "end": 1796762524.8414445,
       "rc": 0,
       "what": "half-open SYN scan, 100 ports"
     },
@@ -16,8 +47,8 @@
       "expect": [
         "fin_scan"
       ],
-      "start": 1796742233.2820575,
-      "end": 1796742233.4799159,
+      "start": 1796762527.841808,
+      "end": 1796762528.529687,
       "rc": 0,
       "what": "FIN scan, 100 ports"
     },
@@ -26,8 +57,8 @@
       "expect": [
         "null_scan"
       ],
-      "start": 1796742236.4803872,
-      "end": 1796742236.6854463,
+      "start": 1796762531.5298612,
+      "end": 1796762532.2144942,
       "rc": 0,
       "what": "NULL scan (no flags), 100 ports"
     },
@@ -36,8 +67,8 @@
       "expect": [
         "xmas_scan"
       ],
-      "start": 1796742239.6857903,
-      "end": 1796742239.870834,
+      "start": 1796762535.21479,
+      "end": 1796762535.9016466,
       "rc": 0,
       "what": "Xmas scan (FIN+PSH+URG), 100 ports"
     },
@@ -46,8 +77,8 @@
       "expect": [
         "ack_scan"
       ],
-      "start": 1796742242.8711815,
-      "end": 1796742243.0498588,
+      "start": 1796762538.902144,
+      "end": 1796762539.6272478,
       "rc": 0,
       "what": "ACK scan (firewall mapping), 100 ports"
     },
@@ -56,8 +87,8 @@
       "expect": [
         "maimon_scan"
       ],
-      "start": 1796742246.0499916,
-      "end": 1796742246.2203643,
+      "start": 1796762542.6274498,
+      "end": 1796762543.342735,
       "rc": 0,
       "what": "Maimon scan (FIN+ACK), 100 ports"
     },
@@ -66,8 +97,8 @@
       "expect": [
         "syn_scan"
       ],
-      "start": 1796742249.2207031,
-      "end": 1796742249.3731108,
+      "start": 1796762546.3429346,
+      "end": 1796762547.0114946,
       "rc": 0,
       "what": "full-connect scan, 300 ports (re-alerts: doubled since the SYN scan)"
     },
@@ -76,16 +107,16 @@
       "expect": [
         "invalid_flags"
       ],
-      "start": 1796742252.3734646,
-      "end": 1796742252.4422116,
+      "start": 1796762550.0117567,
+      "end": 1796762550.0832796,
       "rc": 0,
       "what": "one SYN+FIN packet: a flag combination no TCP stack sends"
     },
     {
       "name": "benign",
       "expect": [],
-      "start": 1796742255.4424481,
-      "end": 1796742257.516092,
+      "start": 1796762553.083495,
+      "end": 1796762555.138397,
       "rc": 0,
       "what": "20 normal connections to port 8080: must NOT alert"
     }
