@@ -17,6 +17,7 @@ import ipaddress
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -25,7 +26,18 @@ from pathlib import Path
 
 import pytest
 
-from pwdog.ingest import ControlEvent, Event, Loader, LocalEvent, PacketEvent, VerifiedEvent
+from pwdog.ingest import (
+    ControlEvent,
+    Event,
+    FragmentEvent,
+    Loader,
+    LocalEvent,
+    PacketEvent,
+    VerifiedEvent,
+)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bpf_send import ipv4_fragment, ipv6_packet, tcp_header  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 LOADER = ROOT / "build" / "bpf" / "pwdog-loader"
@@ -153,11 +165,81 @@ def test_malformed_ihl_is_counted_not_reported(lab: dict[str, str], loader: Load
     assert int(stats(loader)["malformed"]) == before + 1
 
 
-def test_non_first_fragment_is_counted(lab: dict[str, str], loader: Loader) -> None:
+def test_non_first_fragment_is_reported_not_parsed(lab: dict[str, str], loader: Loader) -> None:
     before = int(stats(loader)["fragments"])
-    send(lab, "0x02", 80, "--frag-offset", "8")
-    assert packets(collect(loader)) == []
+    send(lab, "0x02", 80, "--frag-offset", "8")  # offset field 8 = byte 64, last piece
+    events = collect(loader)
+    assert packets(events) == []
+    frags = fragments(events)
+    assert [(f.offset, f.more, f.length) for f in frags] == [(64, False, 20)]
     assert int(stats(loader)["fragments"]) == before + 1
+
+
+def send_frames(lab: dict[str, str], *frames: bytes) -> None:
+    mac = bytes.fromhex(lab["mac"].replace(":", ""))
+    sh("ip", "netns", "exec", NS_A, sys.executable, str(SENDER), "va0", "--frames",
+       ",".join((mac + f).hex() for f in frames))
+
+
+def fragments(events: list[Event]) -> list[FragmentEvent]:
+    return [e for e in events if isinstance(e, FragmentEvent) and e.src == ATTACKER]
+
+
+def tiny_pieces(dport: int, flags: int = 0x02, ip_id: int = 7777) -> list[bytes]:
+    """A TCP header cut into 8-byte fragments, as `nmap -f` sends it."""
+    tcp = tcp_header(40000, dport, flags)
+    return [ipv4_fragment(ATTACKER_IP, SENSOR_IP, tcp[o:o + 8], o, o + 8 < len(tcp), ip_id)
+            for o in range(0, len(tcp), 8)]
+
+
+def test_tiny_fragments_are_reported_and_padding_is_not_tcp(
+    lab: dict[str, str], loader: Loader
+) -> None:
+    """The first piece is 8 bytes; Ethernet pads the frame to 60. The old parser
+    read the padding as TCP flags. Now every piece is a fragment event."""
+    send_frames(lab, *tiny_pieces(3389))
+    events = collect(loader)
+    assert packets(events) == []
+    frags = fragments(events)
+    assert [(f.offset, f.length, f.more) for f in frags] == [(0, 8, True), (8, 8, True),
+                                                              (16, 4, False)]
+    tcp = tcp_header(40000, 3389, 0x02)
+    assert b"".join(f.data for f in frags) == tcp
+    assert {f.frag_id for f in frags} == {7777} and {f.proto for f in frags} == {6}
+
+
+def test_ipv6_tcp_behind_extension_headers_is_parsed(lab: dict[str, str], loader: Loader) -> None:
+    before = int(stats(loader)["ipv6_ext"])
+    frame = ipv6_packet("fd00::20", "fd00::10", [(0, b"\x00" * 4), (60, b"\x00" * 4)],
+                        tcp_header(40001, 8443, 0x29))
+    send_frames(lab, frame)
+    got = [e for e in collect(loader) if isinstance(e, PacketEvent)
+           and str(e.packet.src) == "fd00::20"]
+    assert len(got) == 1
+    assert got[0].packet.dport == 8443 and got[0].packet.flags == 0x29
+    assert got[0].frag & 0x4  # PWDOG_FRAG_EXT
+    assert int(stats(loader)["ipv6_ext"]) == before + 1
+
+
+def test_ipv6_fragment_header_is_reported(lab: dict[str, str], loader: Loader) -> None:
+    tcp = tcp_header(40002, 22, 0x02)
+    body = b"\x00" + struct.pack("!HI", (0 << 3) | 1, 0xDEADBEEF)  # offset 0, M=1
+    send_frames(lab, ipv6_packet("fd00::20", "fd00::10", [(44, body)], tcp[:8]))
+    frags = [e for e in collect(loader) if isinstance(e, FragmentEvent)
+             and str(e.src) == "fd00::20"]
+    assert len(frags) == 1
+    f = frags[0]
+    assert (f.frag_id, f.offset, f.length, f.more, f.proto) == (0xDEADBEEF, 0, 8, True, 6)
+    assert f.data == tcp[:8]
+
+
+def test_overlong_extension_chain_is_malformed(lab: dict[str, str], loader: Loader) -> None:
+    before = int(stats(loader)["malformed"])
+    chain = [(60, b"\x00" * 4)] * 7
+    send_frames(lab, ipv6_packet("fd00::20", "fd00::10", chain, tcp_header(40003, 80, 0x02)))
+    assert [e for e in collect(loader) if isinstance(e, PacketEvent)
+            and str(e.packet.src) == "fd00::20"] == []
+    assert int(stats(loader)["malformed"]) == before + 1
 
 
 def test_completed_handshake_is_verified_by_the_kernel(loader: Loader) -> None:
@@ -246,3 +328,44 @@ def test_sensor_raises_xmas_scan_alert_end_to_end(lab: dict[str, str], tmp_path:
     a = alerts[0]
     assert a["type"] == "xmas_scan" and a["src"] == ATTACKER_IP
     assert a["distinct_ports"] == 10 and a["allowlisted"] is False
+
+
+def test_sensor_sees_through_fragment_evasion_end_to_end(
+    lab: dict[str, str], tmp_path: Path
+) -> None:
+    """nmap -f style SYN probes: tiny_fragment alert, and the SYNs hidden in the
+    pieces are rebuilt and still trip signature detection. Then one datagram
+    whose second piece overlaps the first: fragment_overlap."""
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"version": 1, "interface": "vs0"}))
+    cfg.chmod(0o644)
+    sensor = subprocess.Popen(
+        [sys.executable, "-m", "pwdog.sensor", "--config", str(cfg),
+         "--loader", lab["loader"], "--alerts-only"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        time.sleep(1.5)
+        pieces = [p for i, port in enumerate(range(2000, 2012))
+                  for p in tiny_pieces(port, 0x02, ip_id=100 + i)]
+        send_frames(lab, *pieces)
+        data = b"A" * 16
+        send_frames(
+            lab,
+            ipv4_fragment(ATTACKER_IP, SENSOR_IP, data, 0, True, ip_id=999, proto=17),
+            ipv4_fragment(ATTACKER_IP, SENSOR_IP, data, 8, False, ip_id=999, proto=17),
+        )
+        time.sleep(1.0)
+    finally:
+        sensor.terminate()
+        out, err = sensor.communicate(timeout=10)
+    alerts = [r for r in (json.loads(x) for x in out.splitlines() if x.startswith("{"))
+              if r.get("event") == "alert"]
+    first_seen = list(dict.fromkeys(a["type"] for a in alerts))
+    assert first_seen == ["tiny_fragment", "syn_scan", "fragment_overlap"], out + err
+    tiny = [a for a in alerts if a["type"] == "tiny_fragment"]
+    # alert on the first, then each time the count doubles: 1, 2, 4, 8 of 12
+    assert [a["datagrams"] for a in tiny] == [1, 2, 4, 8]
+    assert tiny[0]["sample_ports"] == [2000]
+    syn = [a for a in alerts if a["type"] == "syn_scan"]
+    assert len(syn) == 1 and syn[0]["via_fragments"] is True and syn[0]["distinct_ports"] == 10

@@ -2,7 +2,9 @@
   "version": 1,
   "interface": "ens160",
   "mode": "alert_only",
-  "allowlist": ["10.10.10.1/32"],
+  "allowlist": [
+    "10.10.10.1/32"
+  ],
   "flow_table": {
     "max_flows": 65536,
     "max_sources": 16384,
@@ -16,6 +18,20 @@
       "enabled": true,
       "port_threshold": 10,
       "window_seconds": 60,
+      "cooldown_seconds": 300,
+      "max_sources": 16384
+    },
+    "slow_scan": {
+      "enabled": true,
+      "port_threshold": 8,
+      "window_seconds": 3600,
+      "cooldown_seconds": 3600,
+      "max_sources": 16384
+    },
+    "fragment": {
+      "enabled": true,
+      "timeout_seconds": 30,
+      "max_datagrams": 8192,
       "cooldown_seconds": 300,
       "max_sources": 16384
     }

@@ -451,10 +451,19 @@ never touches `ens160`.
 ## Scan harness
 
 **Why.** A detector is only as good as the attacks you've checked it against.
-The harness runs nine fixed scenarios from Kali (SYN, FIN, NULL, Xmas, ACK,
-Maimon, connect, one invalid SYN+FIN packet, and a benign client), records
-when each ran, and scores the sensor's alerts against them. Its results table
-is the evidence for the README.
+The harness runs twelve fixed scenarios from Kali, records when each ran, and
+scores the sensor's alerts against them. Its results table is the evidence
+for the README.
+
+- Phase 3 (they run first): a slow `-T1` scan (about 3 minutes), a SYN scan
+  hidden in 8-byte fragments (`-f`), and overlapping fragments
+  (`scripts/frag_probe.py`). They go first because a slow scan from a source
+  the fast detector already flagged is, correctly, not reported again.
+- Phase 2: SYN, FIN, NULL, Xmas, ACK, Maimon, connect, one invalid SYN+FIN
+  packet, and a benign client.
+
+Run a subset with `--only slow,frag`. Restart the sensor between runs, since
+its memory of earlier scans changes what counts as new.
 
 **One-time on Kali:** the repo is at `~/code/portwatchdog` (clone it as in
 "Get the repo onto a machine" if it isn't). `nmap` and `hping3` are already there.
@@ -466,13 +475,49 @@ is the evidence for the README.
 2. pwdog-dev, terminal B: `cd ~/code/portwatchdog && make run-log` (leave it running)
 3. Kali: disconnect the NAT card (VMware below), then
    `cd ~/code/portwatchdog && git pull && sudo python3 scripts/harness.py run --target 10.10.10.10`
-   It takes about 2 minutes and writes `notes/harness/run.json`. Then
+   It takes about 6 minutes and writes `notes/harness/run.json`. Then
    `git add notes/harness/run.json && git commit -m "Harness run" && git push`
    (reconnect the NAT card first so the push reaches GitHub).
 4. pwdog-dev: stop terminal B (Ctrl+C), then `git pull && make score`.
 
-**You should see** a table ending in `9/9 scenarios passed`, saved to
+**You should see** a table ending in `12/12 scenarios passed`, saved to
 `notes/harness/results.md`. Commit it.
+
+### Hands-off runs: Claude drives Kali over SSH
+
+**Why.** The run above takes three terminals and a commit from Kali. With
+this one-time setup, the Claude session on pwdog-dev copies the harness to
+Kali, runs it over SSH, and scores it, with nothing for you to paste.
+
+**One-time on Kali** (one line; it asks for your Kali password once):
+
+    sudo systemctl enable --now ssh && mkdir -p ~/.ssh && chmod 700 ~/.ssh && curl -fsS http://10.10.10.10:8099/pwdog_kali.pub >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && echo "$USER ALL=(root) NOPASSWD: /usr/bin/python3, /usr/bin/nmap, /usr/sbin/hping3" | sudo tee /etc/sudoers.d/pwdog-harness && sudo chmod 440 /etc/sudoers.d/pwdog-harness && sudo visudo -c && whoami
+
+What each part does:
+- `systemctl enable --now ssh` starts Kali's SSH server, now and at every boot.
+- The `curl` part adds a key that Claude generated on pwdog-dev
+  (`~/.ssh/pwdog_kali`; it's not your GitHub key). The key line begins with
+  `from="10.10.10.10"`, so Kali accepts it only from pwdog-dev's lab address.
+  The file is served by a short-lived download server on pwdog-dev.
+- The `sudoers.d` file lets your Kali user run python3, nmap and hping3 as
+  root with no password, because raw-packet scans need root. Passwordless
+  python3 is effectively full root **on Kali**. That's an accepted lab risk:
+  Kali is a throwaway attacker VM with nothing secret on it, and only
+  pwdog-dev's key can log in.
+- `visudo -c` checks the file. A broken sudoers file can lock you out of sudo.
+
+**You should see** `parsed OK` for each sudoers file, then your Kali username.
+
+**pwdog-dev keeps its sudo password.** It's the machine being defended, and
+"the detector host never grants passwordless root" is part of the
+least-privilege design (ADR-0010/0011). After a phase changes the kernel or
+loader C code, you run one line yourself: `make install-loader test-bpf`.
+
+| You see | Fix |
+|---|---|
+| `curl: (7) Failed to connect` | The download server on pwdog-dev has stopped (it exits within the hour): ask Claude to start it again |
+| `visudo: ... syntax error` | Run `sudo rm /etc/sudoers.d/pwdog-harness` and paste the line again |
+| SSH from pwdog-dev says `Connection refused` | Kali's SSH server is off: `sudo systemctl enable --now ssh` |
 
 | You see | Fix |
 |---|---|
@@ -508,7 +553,7 @@ Each lands here as its own section when its phase starts.
 | eBPF toolchain | Added 2026-12-08 | clang, libbpf, bpftool |
 | Environment check | Added 2026-12-08 | `make verify`, `make env-report` |
 | Pull requests | Added 2026-12-08 | Testing a branch, merging |
-| Scan harness | Added 2026-12-08 | Nine scan scenarios from Kali, `make run-log`, `make score` |
+| Scan harness | Added 2026-12-08, Phase 3 scenarios 2026-12-09 | Twelve scan scenarios from Kali, `make run-log`, `make score`, hands-off runs over SSH |
 | Build and run the sensor | Added 2026-12-08 | `make bpf`, `make install-loader` (capabilities instead of root), `make run`, `make test-bpf` |
 | Test harness | Phase 2 | Running scans from Kali and reading results |
 | VPS sensor | End of Phase 1 | Small cloud server, SSH lockdown, capture-only sensor |

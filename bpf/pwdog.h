@@ -7,9 +7,17 @@
 #define PWDOG_EV_PACKET   1  /* one TCP segment seen by XDP              */
 #define PWDOG_EV_VERIFIED 2  /* kernel TCP: SYN_RECV -> ESTABLISHED (ADR-0009) */
 #define PWDOG_EV_LOCAL    3  /* kernel TCP: SYN_SENT -> ESTABLISHED (we connected out) */
+#define PWDOG_EV_FRAGMENT 4  /* one IP fragment (v4, or v6 Fragment header), Phase 3 */
 
 #define PWDOG_FRAG_MF   0x1  /* more-fragments bit set                    */
 #define PWDOG_FRAG_DF   0x2  /* don't-fragment bit set                    */
+#define PWDOG_FRAG_EXT  0x4  /* IPv6: TCP found behind extension headers  */
+
+/* Bytes of each fragment's payload copied to userspace. 24 covers a TCP
+ * header's ports, sequence, offset and flags (bytes 0..13) even when an
+ * attacker splits it into 8-byte fragments (nmap -f), so userspace can
+ * rebuild the probe the fragments hide. */
+#define PWDOG_FRAG_DATA 24
 
 struct pwdog_event {
 	__u64 ts_ns;        /* bpf_ktime_get_ns(): CLOCK_MONOTONIC          */
@@ -26,6 +34,14 @@ struct pwdog_event {
 	__u32 ifindex;
 	__u8  saddr[16];    /* IPv4 uses the first 4 bytes                  */
 	__u8  daddr[16];
+	/* PWDOG_EV_FRAGMENT only (zero otherwise): */
+	__u32 frag_id;      /* IPv4 identification / IPv6 fragment id       */
+	__u16 frag_off;     /* offset of this fragment's payload, in bytes  */
+	__u16 frag_len;     /* payload bytes this fragment carries          */
+	__u8  l4_proto;     /* protocol of the fragmented datagram (6 = TCP)*/
+	__u8  data_len;     /* valid bytes in data[]                        */
+	__u8  pad[2];
+	__u8  data[PWDOG_FRAG_DATA];
 };
 
 struct pwdog_addr {        /* blocklist key */
@@ -45,10 +61,11 @@ enum pwdog_stat {
 	STAT_RB_FULL,       /* events lost: ring buffer full                */
 	STAT_BLOCK_DROPS,   /* frames dropped by the blocklist              */
 	STAT_MALFORMED,     /* headers that failed bounds/sanity checks     */
-	STAT_FRAGMENTS,     /* non-first IPv4 fragments (no TCP header)     */
+	STAT_FRAGMENTS,     /* IP fragments reported (v4 and v6)            */
 	STAT_NON_TCP,       /* IP but not TCP (passed, not reported)        */
 	STAT_VERIFIED,      /* verified-handshake events                    */
 	STAT_LOCAL,         /* outbound-connection events                   */
+	STAT_IPV6_EXT,      /* IPv6 packets carrying extension headers      */
 	STAT__MAX,
 };
 

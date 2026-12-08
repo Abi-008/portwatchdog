@@ -53,6 +53,22 @@ SIGNATURE_LIMITS: dict[str, tuple[int, int, int]] = {
     "max_sources": (16384, 64, 1_048_576),
 }
 
+# detection.slow_scan (Phase 3, ADR-0013)
+SLOW_SCAN_LIMITS: dict[str, tuple[int, int, int]] = {
+    "port_threshold": (8, 2, 65535),
+    "window_seconds": (3600, 60, 7 * 86400),
+    "cooldown_seconds": (3600, 1, 7 * 86400),
+    "max_sources": (16384, 64, 1_048_576),
+}
+
+# detection.fragment (Phase 3, ADR-0014)
+FRAGMENT_LIMITS: dict[str, tuple[int, int, int]] = {
+    "timeout_seconds": (30, 1, 120),
+    "max_datagrams": (8192, 64, 1_048_576),
+    "cooldown_seconds": (300, 1, 86400),
+    "max_sources": (16384, 64, 1_048_576),
+}
+
 
 class ConfigError(Exception):
     """The configuration is invalid. `problems` lists every issue found."""
@@ -82,8 +98,28 @@ class SignatureConfig:
 
 
 @dataclass(frozen=True)
+class SlowScanConfig:
+    enabled: bool = True
+    port_threshold: int = 8
+    window_seconds: int = 3600
+    cooldown_seconds: int = 3600
+    max_sources: int = 16384
+
+
+@dataclass(frozen=True)
+class FragmentConfig:
+    enabled: bool = True
+    timeout_seconds: int = 30
+    max_datagrams: int = 8192
+    cooldown_seconds: int = 300
+    max_sources: int = 16384
+
+
+@dataclass(frozen=True)
 class DetectionConfig:
     signature: SignatureConfig = SignatureConfig()
+    slow_scan: SlowScanConfig = SlowScanConfig()
+    fragment: FragmentConfig = FragmentConfig()
 
 
 @dataclass(frozen=True)
@@ -217,35 +253,51 @@ def parse_config(text: str) -> Config:
     )
 
 
+_SECTIONS: dict[str, tuple[type, dict[str, tuple[int, int, int]]]] = {
+    "signature": (SignatureConfig, SIGNATURE_LIMITS),
+    "slow_scan": (SlowScanConfig, SLOW_SCAN_LIMITS),
+    "fragment": (FragmentConfig, FRAGMENT_LIMITS),
+}
+
+
 def _parse_detection(raw: Any, problems: list[str]) -> DetectionConfig:
     if not isinstance(raw, dict):
         problems.append("'detection' must be an object")
         return DetectionConfig()
-    for key in sorted(set(raw) - {"signature"}):
+    for key in sorted(set(raw) - set(_SECTIONS)):
         problems.append(f"unknown key 'detection.{key}'")
-    sig = raw.get("signature", {})
-    if not isinstance(sig, dict):
-        problems.append("'detection.signature' must be an object")
-        return DetectionConfig()
-    for key in sorted(set(sig) - set(SIGNATURE_LIMITS) - {"enabled"}):
-        problems.append(f"unknown key 'detection.signature.{key}'")
-    enabled = sig.get("enabled", True)
+    parsed: dict[str, Any] = {}
+    for name, (cls, limits) in _SECTIONS.items():
+        section = _parse_section(name, raw.get(name, {}), limits, problems)
+        if section is not None:
+            parsed[name] = cls(**section)
+    return DetectionConfig(**parsed)
+
+
+def _parse_section(
+    name: str, sec: Any, limits: dict[str, tuple[int, int, int]], problems: list[str]
+) -> dict[str, Any] | None:
+    """Validate one detection.<name> object; None if anything in it is wrong."""
+    where = f"detection.{name}"
+    if not isinstance(sec, dict):
+        problems.append(f"'{where}' must be an object")
+        return None
+    before = len(problems)
+    for key in sorted(set(sec) - set(limits) - {"enabled"}):
+        problems.append(f"unknown key '{where}.{key}'")
+    enabled = sec.get("enabled", True)
     if not isinstance(enabled, bool):
-        problems.append(f"'detection.signature.enabled' must be true or false, got {enabled!r}")
-    values: dict[str, int] = {}
-    for key, (default, lo, hi) in SIGNATURE_LIMITS.items():
-        value = sig.get(key, default)
+        problems.append(f"'{where}.enabled' must be true or false, got {enabled!r}")
+    values: dict[str, Any] = {"enabled": enabled}
+    for key, (default, lo, hi) in limits.items():
+        value = sec.get(key, default)
         if not _is_int(value):
-            problems.append(f"'detection.signature.{key}' must be an integer, got {value!r}")
+            problems.append(f"'{where}.{key}' must be an integer, got {value!r}")
         elif not lo <= value <= hi:
-            problems.append(
-                f"'detection.signature.{key}' must be between {lo} and {hi}, got {value}"
-            )
+            problems.append(f"'{where}.{key}' must be between {lo} and {hi}, got {value}")
         else:
             values[key] = value
-    if len(values) != len(SIGNATURE_LIMITS) or not isinstance(enabled, bool):
-        return DetectionConfig()
-    return DetectionConfig(signature=SignatureConfig(enabled=enabled, **values))
+    return None if len(problems) != before else values
 
 
 def read_config_file(path: Path) -> str:
@@ -316,4 +368,3 @@ class ConfigManager:
         with self._lock:
             self._config = new
         return []
-

@@ -6,7 +6,8 @@
  *      attach XDP to one interface and the verification tracepoint.
  *   2. Drop EVERY capability and set no_new_privs. From here on it only uses
  *      file descriptors it already holds, which need no privilege (kernel 6.5+).
- *   3. Loop: ring-buffer events -> JSON lines on stdout;
+ *   3. Loop: ring-buffer events -> JSON lines on stdout
+ *            (packet, fragment, verified, local_established);
  *            commands on stdin   -> blocklist map updates.
  *
  * XDP is attached through a BPF link, which the kernel removes when the last
@@ -108,6 +109,20 @@ static int handle_event(void *ctx, void *data, size_t size)
 		       (unsigned long long)ev->ts_ns, src, dst, ev->sport, ev->dport,
 		       ev->tcp_flags, ev->ttl, ev->ip_id, ev->window, ev->frag,
 		       ev->ip_len, ev->ifindex);
+	} else if (ev->kind == PWDOG_EV_FRAGMENT) {
+		/* Fragment payload bytes are attacker data: printed as hex only,
+		 * so nothing in them can break the JSON framing. */
+		char hex[2 * PWDOG_FRAG_DATA + 1];
+		unsigned n = ev->data_len <= PWDOG_FRAG_DATA ? ev->data_len : 0;
+		for (unsigned i = 0; i < n; i++)
+			snprintf(hex + 2 * i, 3, "%02x", ev->data[i]);
+		hex[2 * n] = '\0';
+		printf("{\"kind\":\"fragment\",\"ts_ns\":%llu,\"src\":\"%s\",\"dst\":\"%s\","
+		       "\"id\":%u,\"offset\":%u,\"len\":%u,\"mf\":%u,\"proto\":%u,"
+		       "\"ttl\":%u,\"data\":\"%s\"}\n",
+		       (unsigned long long)ev->ts_ns, src, dst, ev->frag_id, ev->frag_off,
+		       ev->frag_len, ev->frag & PWDOG_FRAG_MF ? 1 : 0, ev->l4_proto,
+		       ev->ttl, hex);
 	} else if (ev->kind == PWDOG_EV_VERIFIED || ev->kind == PWDOG_EV_LOCAL) {
 		printf("{\"kind\":\"%s\",\"ts_ns\":%llu,\"src\":\"%s\",\"dst\":\"%s\","
 		       "\"sport\":%u,\"dport\":%u}\n",
@@ -144,7 +159,7 @@ static void print_stats(struct pwdog_bpf *skel)
 {
 	static const char *names[STAT__MAX] = {
 		"packets", "tcp_events", "ringbuf_full", "block_drops",
-		"malformed", "fragments", "non_tcp", "verified", "local",
+		"malformed", "fragments", "non_tcp", "verified", "local", "ipv6_ext",
 	};
 	int ncpu = libbpf_num_possible_cpus();
 	if (ncpu <= 0 || ncpu > 4096)

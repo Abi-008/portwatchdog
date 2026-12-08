@@ -65,6 +65,22 @@ class LocalEvent:
 
 
 @dataclass(frozen=True)
+class FragmentEvent:
+    """One IP fragment as it arrived, before the kernel reassembled it (Phase 3)."""
+
+    ts: float
+    src: Addr
+    dst: Addr
+    frag_id: int  # IPv4 identification (16 bits) or IPv6 fragment id (32 bits)
+    offset: int  # byte offset of this piece within the original payload
+    length: int  # payload bytes this piece carries
+    more: bool  # more-fragments flag: False on the last piece
+    proto: int  # protocol of the whole datagram (6 = TCP)
+    ttl: int
+    data: bytes  # first <= 24 payload bytes of this piece
+
+
+@dataclass(frozen=True)
 class ControlEvent:
     """ready / ack / stats / expired / error lines from the loader."""
 
@@ -72,7 +88,8 @@ class ControlEvent:
     data: dict[str, object]
 
 
-Event = PacketEvent | VerifiedEvent | LocalEvent | ControlEvent
+Event = PacketEvent | FragmentEvent | VerifiedEvent | LocalEvent | ControlEvent
+FRAG_DATA_MAX = 24
 CONTROL_KINDS = {"ready", "ack", "stats", "expired", "error"}
 
 
@@ -121,6 +138,28 @@ def parse_line(line: str) -> Event:
             window=_uint(obj, "window", 16),
             frag=_uint(obj, "frag", 16),
             ip_len=_uint(obj, "ip_len", 16),
+        )
+    if kind == "fragment":
+        raw = obj.get("data")
+        if (
+            not isinstance(raw, str)
+            or len(raw) > 2 * FRAG_DATA_MAX
+            or len(raw) % 2
+            or any(c not in "0123456789abcdef" for c in raw)
+        ):
+            raise IngestError(f"field 'data' is not lowercase hex of <= 24 bytes: {raw!r}")
+        mf = _uint(obj, "mf", 1)
+        return FragmentEvent(
+            ts=_uint(obj, "ts_ns", 64) / 1e9,
+            src=_addr(obj, "src"),
+            dst=_addr(obj, "dst"),
+            frag_id=_uint(obj, "id", 32),
+            offset=_uint(obj, "offset", 17),  # 13-bit field x 8 bytes
+            length=_uint(obj, "len", 16),
+            more=bool(mf),
+            proto=_uint(obj, "proto", 8),
+            ttl=_uint(obj, "ttl", 8),
+            data=bytes.fromhex(raw),
         )
     if kind == "verified":
         return VerifiedEvent(

@@ -4,7 +4,14 @@ import json
 
 import pytest
 
-from pwdog.ingest import ControlEvent, IngestError, PacketEvent, VerifiedEvent, parse_line
+from pwdog.ingest import (
+    ControlEvent,
+    FragmentEvent,
+    IngestError,
+    PacketEvent,
+    VerifiedEvent,
+    parse_line,
+)
 from pwdog.sensor import flag_string
 
 PACKET = {"kind": "packet", "ts_ns": 1_500_000_000, "src": "10.10.10.20", "dst": "10.10.10.10",
@@ -46,3 +53,21 @@ def test_garbage_is_rejected(line: str) -> None:
 )
 def test_flag_string(flags: int, text: str) -> None:
     assert flag_string(flags) == text
+
+
+def test_fragment_line_becomes_typed_event() -> None:
+    line = ('{"kind":"fragment","ts_ns":2000000000,"src":"10.10.10.20","dst":"10.10.10.10",'
+            '"id":7777,"offset":8,"len":8,"mf":1,"proto":6,"ttl":44,"data":"0102030405060708"}')
+    ev = parse_line(line)
+    assert isinstance(ev, FragmentEvent)
+    got = (ev.ts, ev.frag_id, ev.offset, ev.length, ev.more, ev.proto)
+    assert got == (2.0, 7777, 8, 8, True, 6)
+    assert ev.data == bytes(range(1, 9))
+
+
+@pytest.mark.parametrize("data", ["0", "ZZ", "AB", "00" * 25, 5])
+def test_fragment_data_must_be_short_lowercase_hex(data: object) -> None:
+    obj = {"kind": "fragment", "ts_ns": 1, "src": "10.10.10.20", "dst": "10.10.10.10", "id": 1,
+           "offset": 0, "len": 8, "mf": 0, "proto": 6, "ttl": 1, "data": data}
+    with pytest.raises(IngestError):
+        parse_line(json.dumps(obj))

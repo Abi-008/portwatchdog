@@ -1,13 +1,15 @@
 """`python -m pwdog.sensor`: run the ingest pipeline and log every event as JSON lines.
 
-Phase 1 scope: config -> loader (XDP + tracepoint) -> flow table -> JSONL on
-stdout. Detection (Phase 2) and enforcement (gate, Phase 9) plug in here later.
+Pipeline: config -> loader (XDP + tracepoint) -> flow table -> detectors ->
+JSONL on stdout. Detectors: signature (Phase 2), slow scan and fragment
+evasion (Phase 3). Enforcement (gate, Phase 9) plugs in here later.
 This process holds no capabilities; only the loader it starts does, briefly.
 """
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import fcntl
 import ipaddress
 import json
@@ -19,18 +21,21 @@ import time
 from pathlib import Path
 from types import FrameType
 
-from pwdog.config_manager import DEFAULT_PATH, ConfigError, ConfigManager
-from pwdog.flow_table import ACK, FIN, PSH, RST, SYN, URG, Addr, FlowTable
+from pwdog.config_manager import DEFAULT_PATH, Config, ConfigError, ConfigManager
+from pwdog.flow_table import ACK, FIN, PSH, RST, SYN, URG, Addr, FlowTable, Packet
+from pwdog.fragment_detector import FragmentDetector
 from pwdog.ingest import (
     DEFAULT_LOADER,
     ControlEvent,
+    FragmentEvent,
     IngestError,
     Loader,
     LocalEvent,
     PacketEvent,
     VerifiedEvent,
 )
-from pwdog.signature_scan_detector import SignatureScanDetector
+from pwdog.signature_scan_detector import Alert, ProbeType, SignatureScanDetector
+from pwdog.slow_scan_detector import SlowScanDetector
 
 SIOCGIFADDR = 0x8915
 ECE_CWR = 0xC0
@@ -72,6 +77,45 @@ def emit(record: dict[str, object]) -> None:
     sys.stdout.flush()
 
 
+class Detectors:
+    """Every detector, fed in a fixed order so their verdicts stay consistent."""
+
+    def __init__(self, cfg: Config, table: FlowTable) -> None:
+        self.cfg = cfg
+        self.table = table
+        self.signature = SignatureScanDetector(cfg.detection.signature)
+        self.slow = SlowScanDetector(
+            cfg.detection.slow_scan, fast_window=cfg.detection.signature.window_seconds
+        )
+        self.fragment = FragmentDetector(cfg.detection.fragment)
+
+    def probe(self, pkt: Packet, ts: float, ttl: int, window: int) -> list[Alert]:
+        """One TCP segment, whether XDP parsed it or the fragment tracker rebuilt it."""
+        flow = self.table.observe(pkt, ts)
+        alerts = []
+        fast = self.signature.observe(pkt, flow, ts, ttl, window)
+        if fast is not None:
+            alerts.append(fast)
+            if fast.type != ProbeType.INVALID.value:
+                self.slow.fast_alerted(pkt.src, ts)
+        slow = self.slow.observe(pkt, flow, ts, ttl)
+        if slow is not None:
+            alerts.append(slow)
+        return alerts
+
+    def fragment_piece(self, ev: FragmentEvent) -> list[Alert]:
+        alerts, res = self.fragment.observe(ev)
+        if res is not None and res.probe is not None:
+            for a in self.probe(res.probe, ev.ts, res.ttl, res.window):
+                # The probe only exists once the pieces are put back together.
+                alerts.append(dataclasses.replace(a, extra=a.extra | {"via_fragments": True}))
+        return alerts
+
+    def handshake_verified(self, src: Addr, dport: int) -> None:
+        self.signature.handshake_verified(src, dport)
+        self.slow.handshake_verified(src, dport)
+
+
 def run(config_path: Path, loader_path: Path, packets: bool = True) -> int:
     try:
         manager = ConfigManager(config_path)
@@ -81,7 +125,15 @@ def run(config_path: Path, loader_path: Path, packets: bool = True) -> int:
     cfg = manager.get_config()
     local = local_addresses(cfg.interface)
     table = FlowTable(cfg.flow_table, is_local=lambda a: a in local)
-    signature = SignatureScanDetector(cfg.detection.signature)
+    detectors = Detectors(cfg, table)
+
+    def emit_alert(alert: Alert, src: Addr) -> None:
+        record = alert.as_dict()
+        # Alerts still fire for allowlisted sources; the allowlist only ever
+        # stops enforcement (ADR-0001).
+        record["allowlisted"] = src in cfg.allowlist
+        record["wall"] = round(time.time(), 3)  # for cross-VM scoring
+        emit(record)
 
     stop = False
 
@@ -107,24 +159,18 @@ def run(config_path: Path, loader_path: Path, packets: bool = True) -> int:
             "local": sorted(str(a) for a in local),
         }
     )
-    last_expire = time.monotonic()
+    last_expire = last_slow_expire = time.monotonic()
     with loader:
         try:
             for ev in loader.events(timeout=0.5):
                 if stop:
                     break
                 if isinstance(ev, PacketEvent):
-                    flow = table.observe(ev.packet, ev.ts)
-                    alert = signature.observe(ev.packet, flow, ev.ts, ev.ttl, ev.window)
-                    if alert is not None:
-                        record = alert.as_dict()
-                        # Alerts still fire for allowlisted sources; the
-                        # allowlist only ever stops enforcement (ADR-0001).
-                        record["allowlisted"] = ev.packet.src in cfg.allowlist
-                        record["wall"] = round(time.time(), 3)  # for cross-VM scoring
-                        emit(record)
+                    for alert in detectors.probe(ev.packet, ev.ts, ev.ttl, ev.window):
+                        emit_alert(alert, ev.packet.src)
                     if not packets:
                         continue
+                    flow = table.get(ev.packet)
                     src = table.source(ev.packet.src)
                     emit(
                         {
@@ -138,15 +184,33 @@ def run(config_path: Path, loader_path: Path, packets: bool = True) -> int:
                             "ttl": ev.ttl,
                             "ip_id": ev.ip_id,
                             "window": ev.window,
-                            "flow_state": flow.state.value,
+                            "flow_state": flow.state.value if flow else "evicted",
                             "src_ports": src.evidence if src else 0,
                         }
                     )
+                elif isinstance(ev, FragmentEvent):
+                    for alert in detectors.fragment_piece(ev):
+                        emit_alert(alert, ev.src)
+                    if packets:
+                        emit(
+                            {
+                                "event": "fragment",
+                                "ts": round(ev.ts, 6),
+                                "src": str(ev.src),
+                                "dst": str(ev.dst),
+                                "id": ev.frag_id,
+                                "offset": ev.offset,
+                                "len": ev.length,
+                                "mf": ev.more,
+                                "proto": ev.proto,
+                                "ttl": ev.ttl,
+                            }
+                        )
                 elif isinstance(ev, VerifiedEvent):
                     if ev.dst not in local:  # another interface's socket: not ours to judge
                         continue
                     table.mark_verified(ev.src, ev.sport, ev.dst, ev.dport, ev.ts)
-                    signature.handshake_verified(ev.src, ev.dport)
+                    detectors.handshake_verified(ev.src, ev.dport)
                     emit(
                         {
                             "event": "verified",
@@ -171,7 +235,11 @@ def run(config_path: Path, loader_path: Path, packets: bool = True) -> int:
                 now = time.monotonic()
                 if now - last_expire >= 1.0:
                     table.expire(now)
+                    detectors.fragment.expire(now)
                     last_expire = now
+                if now - last_slow_expire >= 60.0:
+                    detectors.slow.expire(now)
+                    last_slow_expire = now
         except IngestError as exc:
             if not stop:  # Ctrl+C reaches the loader too; its exit is expected then
                 print(f"pwdog: {exc}", file=sys.stderr)
@@ -182,6 +250,7 @@ def run(config_path: Path, loader_path: Path, packets: bool = True) -> int:
             "flows": len(table),
             "flow_evictions": dict(table.counters.flow_evictions),
             "source_evictions": table.counters.source_evictions,
+            "fragment_evictions": detectors.fragment.reassembler.evicted,
         }
     )
     return 0

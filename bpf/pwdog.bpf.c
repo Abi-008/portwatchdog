@@ -5,7 +5,8 @@
  *  pwdog_xdp      XDP program on the lab NIC. For every frame:
  *                   1. bounds-checked parse: Ethernet (+1 VLAN tag) -> IPv4/IPv6
  *                   2. source in the blocklist and not expired?  -> XDP_DROP
- *                   3. TCP? -> push a compact event to the ring buffer
+ *                   3. IP fragment? -> report the piece (Phase 3, ADR-0014)
+ *                   4. TCP? -> push a compact event to the ring buffer
  *                 Everything else -> XDP_PASS. This program never decides to
  *                 block; it only enforces what userspace put in the blocklist.
  *
@@ -35,6 +36,11 @@
 #define IP_DF        0x4000
 #define IP_OFFMASK   0x1FFF
 #define PROTO_TCP    6
+#define NH_HOP       0    /* IPv6 hop-by-hop options   */
+#define NH_ROUTING   43   /* IPv6 routing header       */
+#define NH_FRAGMENT  44   /* IPv6 fragment header      */
+#define NH_AUTH      51   /* IPsec authentication hdr  */
+#define NH_DSTOPTS   60   /* IPv6 destination options  */
 #define AF_INET      2
 #define AF_INET6     10
 #define TCP_ESTABLISHED 1
@@ -89,6 +95,54 @@ static __always_inline int is_blocked(struct pwdog_addr *src)
 	return 1;
 }
 
+/* Report one IP fragment. The kernel reassembles fragments only AFTER XDP, so
+ * this is the one place that sees each piece as the attacker sent it: tiny
+ * pieces and overlapping offsets (RFC 1858, RFC 3128) vanish once the stack
+ * has rebuilt the datagram. Userspace does the reassembly bookkeeping. */
+static __always_inline void report_fragment(struct xdp_md *ctx, struct pwdog_addr *src,
+					    const __u8 *daddr, __u8 ttl, __u16 frag,
+					    __u32 id, __u32 off, __u32 plen, __u8 proto,
+					    void *payload)
+{
+	void *data_end = (void *)(long)ctx->data_end;
+	struct pwdog_event *ev;
+
+	bump(STAT_FRAGMENTS);
+	ev = bpf_ringbuf_reserve(&events, sizeof(*ev), 0);
+	if (!ev) {
+		bump(STAT_RB_FULL);
+		return;
+	}
+	__builtin_memset(ev, 0, sizeof(*ev));
+	ev->ts_ns = bpf_ktime_get_ns();
+	ev->kind = PWDOG_EV_FRAGMENT;
+	ev->family = src->family;
+	ev->ttl = ttl;
+	ev->frag = frag;
+	ev->ifindex = ctx->ingress_ifindex;
+	ev->frag_id = id;
+	ev->frag_off = off;
+	ev->frag_len = plen;
+	ev->l4_proto = proto;
+	__builtin_memcpy(ev->saddr, src->addr, 16);
+	__builtin_memcpy(ev->daddr, daddr, 16);
+
+	/* Copy min(24, payload length, bytes actually in the frame). The
+	 * payload length comes from the IP header, not the frame: Ethernet pads
+	 * short frames to 60 bytes, and padding is not payload. A fixed-bound
+	 * loop with a bounds check per byte is what the verifier can prove safe. */
+	__u8 *p = payload;
+	int i;
+#pragma unroll
+	for (i = 0; i < PWDOG_FRAG_DATA; i++) {
+		if ((__u32)i >= plen || (void *)(p + i + 1) > data_end)
+			break;
+		ev->data[i] = p[i];
+	}
+	ev->data_len = i;
+	bpf_ringbuf_submit(ev, 0);
+}
+
 SEC("xdp")
 int pwdog_xdp(struct xdp_md *ctx)
 {
@@ -99,6 +153,7 @@ int pwdog_xdp(struct xdp_md *ctx)
 	struct tcphdr *tcp;
 	__u8 daddr[16] = {};
 	__u16 frag = 0, ip_id = 0, ip_len = 0;
+	__u32 l4_len;      /* TCP header + data, per the IP header */
 	__u8 ttl;
 	__u16 proto;
 	void *l4;
@@ -137,32 +192,41 @@ int pwdog_xdp(struct xdp_md *ctx)
 			bump(STAT_MALFORMED);
 			return XDP_PASS;
 		}
+		ip_len = bpf_ntohs(ip->tot_len);
+		if (ip_len < ihl) {   /* total length shorter than its own header */
+			bump(STAT_MALFORMED);
+			return XDP_PASS;
+		}
 		src.family = 4;
 		__builtin_memcpy(src.addr, &ip->saddr, 4);
 		if (is_blocked(&src)) {
 			bump(STAT_BLOCK_DROPS);
 			return XDP_DROP;
 		}
+		__builtin_memcpy(daddr, &ip->daddr, 4);
+		ttl = ip->ttl;
+		ip_id = bpf_ntohs(ip->id);
 		__u16 fo = bpf_ntohs(ip->frag_off);
 		if (fo & IP_MF)
 			frag |= PWDOG_FRAG_MF;
 		if (fo & IP_DF)
 			frag |= PWDOG_FRAG_DF;
-		if (fo & IP_OFFMASK) {
-			/* Non-first fragment: no TCP header here. Reassembly
-			 * and evasion checks are Phase 3. */
-			bump(STAT_FRAGMENTS);
+		if ((fo & IP_MF) || (fo & IP_OFFMASK)) {
+			/* Any fragment, first or not: report the piece, never parse
+			 * TCP out of it. A first fragment may hold only part of the
+			 * TCP header (nmap -f sends 8 bytes), and reading 20 bytes
+			 * there would take Ethernet padding as the flags. */
+			report_fragment(ctx, &src, daddr, ttl, frag, ip_id,
+					(fo & IP_OFFMASK) * 8, ip_len - ihl, ip->protocol,
+					cursor + ihl);
 			return XDP_PASS;
 		}
 		if (ip->protocol != PROTO_TCP) {
 			bump(STAT_NON_TCP);
 			return XDP_PASS;
 		}
-		__builtin_memcpy(daddr, &ip->daddr, 4);
-		ttl = ip->ttl;
-		ip_id = bpf_ntohs(ip->id);
-		ip_len = bpf_ntohs(ip->tot_len);
 		l4 = cursor + ihl;
+		l4_len = ip_len - ihl;
 	} else if (proto == bpf_htons(ETH_P_IPV6)) {
 		struct ipv6hdr *ip6 = cursor;
 		if ((void *)(ip6 + 1) > data_end) {
@@ -175,16 +239,70 @@ int pwdog_xdp(struct xdp_md *ctx)
 			bump(STAT_BLOCK_DROPS);
 			return XDP_DROP;
 		}
-		/* Extension headers are not walked yet (Phase 3): TCP behind
-		 * one is passed and counted as non-TCP. Known limitation. */
-		if (ip6->nexthdr != PROTO_TCP) {
-			bump(STAT_NON_TCP);
-			return XDP_PASS;
-		}
 		__builtin_memcpy(daddr, &ip6->daddr, 16);
 		ttl = ip6->hop_limit;
 		ip_len = bpf_ntohs(ip6->payload_len);
-		l4 = ip6 + 1;
+
+		/* Walk extension headers (RFC 8200 s4): each starts with
+		 * (next header, length). A scanner can put TCP behind a chain of
+		 * them to slip past parsers that only look at the fixed header.
+		 * Bounded at 6, more than any legitimate packet carries; a longer
+		 * chain is itself suspicious and is counted as malformed. */
+		__u8 nh = ip6->nexthdr;
+		void *p = ip6 + 1;
+		__u32 ext = 0;
+		int i;
+		for (i = 0; i < 6; i++) {
+			if (nh == PROTO_TCP)
+				break;
+			if (nh == NH_FRAGMENT) {
+				struct frag_hdr *fh = p;
+				if ((void *)(fh + 1) > data_end || ext + 8 > ip_len) {
+					bump(STAT_MALFORMED);
+					return XDP_PASS;
+				}
+				__u16 fo = bpf_ntohs(fh->frag_off);
+				if (fo & 1)
+					frag |= PWDOG_FRAG_MF;
+				bump(STAT_IPV6_EXT);
+				/* v6 fragment offset is in the top 13 bits, 8-byte units */
+				report_fragment(ctx, &src, daddr, ttl, frag | PWDOG_FRAG_EXT,
+						bpf_ntohl(fh->identification), (fo >> 3) * 8,
+						ip_len - ext - 8, fh->nexthdr,
+						(void *)(fh + 1));
+				return XDP_PASS;
+			}
+			if (nh != NH_HOP && nh != NH_ROUTING && nh != NH_DSTOPTS && nh != NH_AUTH)
+				break;   /* ESP, no-next-header, UDP, ICMPv6...: not TCP */
+			struct ipv6_opt_hdr *oh = p;
+			if ((void *)(oh + 1) > data_end) {
+				bump(STAT_MALFORMED);
+				return XDP_PASS;
+			}
+			/* AH counts 4-byte units minus 2; the rest 8-byte units minus 1 */
+			__u32 len = nh == NH_AUTH ? ((__u32)oh->hdrlen + 2) * 4
+						  : ((__u32)oh->hdrlen + 1) * 8;
+			nh = oh->nexthdr;
+			ext += len;
+			if (ext > ip_len || ext > 2048) {
+				bump(STAT_MALFORMED);
+				return XDP_PASS;
+			}
+			p = (void *)(ip6 + 1) + ext;
+		}
+		if (ext)
+			bump(STAT_IPV6_EXT);
+		if (nh != PROTO_TCP) {
+			if (i == 6)
+				bump(STAT_MALFORMED);   /* chain longer than we walk */
+			else
+				bump(STAT_NON_TCP);
+			return XDP_PASS;
+		}
+		if (ext)
+			frag |= PWDOG_FRAG_EXT;
+		l4 = p;
+		l4_len = ip_len - ext;
 	} else {
 		return XDP_PASS;   /* ARP etc.: not ours */
 	}
@@ -194,7 +312,9 @@ int pwdog_xdp(struct xdp_md *ctx)
 		bump(STAT_MALFORMED);
 		return XDP_PASS;
 	}
-	if (tcp->doff < 5) {   /* data offset below the minimum header */
+	/* The header must fit inside the IP payload, not merely inside the
+	 * frame (which may be padded), and its data offset must be sane. */
+	if (tcp->doff < 5 || l4_len < (__u32)tcp->doff * 4) {
 		bump(STAT_MALFORMED);
 		return XDP_PASS;
 	}
@@ -205,6 +325,7 @@ int pwdog_xdp(struct xdp_md *ctx)
 		bump(STAT_RB_FULL);
 		return XDP_PASS;
 	}
+	__builtin_memset(ev, 0, sizeof(*ev));
 	ev->ts_ns = bpf_ktime_get_ns();
 	ev->kind = PWDOG_EV_PACKET;
 	ev->family = src.family;

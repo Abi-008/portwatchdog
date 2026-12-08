@@ -46,7 +46,20 @@ class Scenario:
     what: str
 
 
+HERE = Path(__file__).resolve().parent
+
 SCENARIOS = (
+    # Phase 3 first: the slow scan must start from a source the fast
+    # detector has not flagged yet, or it is (correctly) suppressed.
+    Scenario("slow", ("slow_scan",),
+             ("nmap", "-sS", "-T1", "-p", "1001-1012", "{target}"),
+             "sneaky-timed SYN scan (-T1): 12 ports, one every 15 s, about 3 minutes"),
+    Scenario("frag", ("syn_scan", "tiny_fragment"),
+             ("nmap", "-sS", "-f", "-p", "501-600", "{target}"),
+             "SYN scan hidden in 8-byte fragments (-f), 100 ports"),
+    Scenario("overlap", ("fragment_overlap",),
+             ("python3", "{here}/frag_probe.py", "--target", "{target}", "--count", "3"),
+             "3 datagrams whose fragments overlap (RFC 3128 evasion)"),
     Scenario("syn", ("syn_scan",), ("nmap", "-sS", "-p", "1-100", "{target}"),
              "half-open SYN scan, 100 ports"),
     Scenario("fin", ("fin_scan",), ("nmap", "-sF", "-p", "1-100", "{target}"),
@@ -82,7 +95,7 @@ def benign(target: str) -> None:
         time.sleep(0.1)
 
 
-def run(target: str, out: Path) -> int:
+def run(target: str, out: Path, only: set[str] | None = None) -> int:
     ip = ipaddress.ip_address(target)
     if ip not in LAB_NET:
         print(f"refusing: {ip} is outside the lab network {LAB_NET}", file=sys.stderr)
@@ -93,10 +106,13 @@ def run(target: str, out: Path) -> int:
             return 2
     results = []
     for sc in SCENARIOS:
+        if only and sc.name not in only:
+            continue
         print(f"[{sc.name}] {sc.what}", flush=True)
         start = time.time()
         if sc.argv:
-            argv = [a.replace("{target}", str(ip)) for a in sc.argv]
+            argv = [a.replace("{target}", str(ip)).replace("{here}", str(HERE))
+                    for a in sc.argv]
             # argv list, no shell; output kept quiet, exit code recorded
             rc = subprocess.run(argv, capture_output=True, text=True, check=False).returncode  # noqa: S603
         else:
@@ -146,12 +162,17 @@ def main() -> int:
     r = sub.add_parser("run", help="run the scenarios (on Kali, as root)")
     r.add_argument("--target", default="10.10.10.10")
     r.add_argument("--out", type=Path, default=Path("notes/harness/run.json"))
+    r.add_argument("--only", help="comma-separated scenario names (default: all)")
     s = sub.add_parser("score", help="score a sensor log against a run manifest")
     s.add_argument("manifest", type=Path)
     s.add_argument("log", type=Path)
     args = ap.parse_args()
     if args.cmd == "run":
-        return run(args.target, args.out)
+        only = set(args.only.split(",")) if args.only else None
+        if only and (unknown := only - {sc.name for sc in SCENARIOS}):
+            print(f"unknown scenario(s): {', '.join(sorted(unknown))}", file=sys.stderr)
+            return 2
+        return run(args.target, args.out, only)
     return score(args.manifest, args.log)
 
 

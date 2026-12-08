@@ -18,3 +18,5 @@ Records are never edited after acceptance; a later ADR supersedes them.
 | [0010](0010-capability-set.md) | Run with CAP_BPF + CAP_NET_ADMIN + CAP_PERFMON, not root, no CAP_NET_RAW | Each capability maps to one kernel action the sensor performs |
 | [0011](0011-privilege-split-loader.md) | C loader holds caps only to attach, then drops all; Python has none; fails open | A Python parser bug gains no privilege; a crash can't leave stale blocks |
 | [0012](0012-signature-detection-policy.md) | Classify first packets of remote-started flows; alert per source and probe type; egress via tracepoint | One alert per scan, no false scans from our own connections |
+| [0013](0013-slow-scan-detection.md) | Slow scans via a second, cheap hour-long ledger; alert only if the fast detector never fired | Catches nmap -T1/-T0 without widening the fast window |
+| [0014](0014-fragment-evasion.md) | XDP reports every fragment; userspace flags tiny/overlapping pieces and rebuilds the hidden TCP header | Sees nmap -f and overlap evasions the kernel's reassembly would hide |
