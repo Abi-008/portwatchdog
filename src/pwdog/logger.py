@@ -113,6 +113,9 @@ def classify(record: dict[str, object]) -> tuple[str, str, str]:
     if event == "alert":
         kind = str(record.get("type", "unknown"))
         return "scan", SEVERITY.get(kind, "medium"), kind
+    if event == "reputation":  # a source's profile changed level (Phase 6)
+        to = str(record.get("to", "medium"))
+        return "scan", to if to in ("low", "medium", "high") else "medium", "reputation_change"
     if event in NETWORK_EVENTS:
         return "network", "info", event
     if event in BLOCK_EVENTS:

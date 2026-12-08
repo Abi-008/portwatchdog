@@ -59,5 +59,16 @@
     "backups": 5,
     "retention_days": 30,
     "raw_events": false
+  },
+  "profiler": {
+    "enabled": true,
+    "max_profiles": 10000,
+    "history": 50,
+    "half_life_hours": 24,
+    "medium_score": 30,
+    "high_score": 70,
+    "save_seconds": 10,
+    "geoip_city_db": "geoip/dbip-city-lite.mmdb",
+    "geoip_asn_db": "geoip/dbip-asn-lite.mmdb"
   }
 }

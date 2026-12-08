@@ -2,8 +2,9 @@
 
 Pipeline: config -> loader (XDP + tracepoint) -> flow table -> detectors ->
 JSONL on stdout. Detectors: signature (Phase 2), slow scan and fragment
-evasion (Phase 3), DNS/HTTP application recon (Phase 4). Enforcement
-(gate, Phase 9) plugs in here later.
+evasion (Phase 3), DNS/HTTP application recon (Phase 4). Every alert updates
+its source's profile (Phase 6), whose threat score and reputation ride along
+on the alert. Enforcement (gate, Phase 9) plugs in here later.
 This process holds no capabilities; only the loader it starts does, briefly.
 """
 
@@ -38,6 +39,7 @@ from pwdog.ingest import (
     VerifiedEvent,
 )
 from pwdog.logger import EventLog, LogSetupError
+from pwdog.profiler import STORE_NAME, GeoIP, Profiler
 from pwdog.signature_scan_detector import Alert, ProbeType, SignatureScanDetector
 from pwdog.slow_scan_detector import SlowScanDetector
 
@@ -85,6 +87,14 @@ def emit(record: dict[str, object]) -> None:
     sys.stdout.flush()
     if _event_log is not None:
         _event_log.write(record)
+
+
+def save_profiles(profiler: Profiler) -> None:
+    """Persist profiles; a full disk loses profile updates, never detection."""
+    try:
+        profiler.save()
+    except OSError as exc:
+        emit({"event": "profiler_warning", "message": f"profiles not saved: {exc}"})
 
 
 class Detectors:
@@ -153,14 +163,31 @@ def _run(cfg: Config, loader_path: Path, packets: bool) -> int:
     local = local_addresses(cfg.interface)
     table = FlowTable(cfg.flow_table, is_local=lambda a: a in local)
     detectors = Detectors(cfg, table)
+    geoip = GeoIP(cfg.profiler.geoip_city_db, cfg.profiler.geoip_asn_db)
+    store = Path(cfg.logging.dir) / STORE_NAME  # the log dir is already checked 0750 and ours
+    profiler = Profiler(cfg.profiler, store, geoip)
+    warnings = list(geoip.warnings)
+    if cfg.profiler.enabled:
+        problem = profiler.load()
+        if problem is not None:
+            warnings.append(problem)
 
     def emit_alert(alert: Alert, src: Addr) -> None:
         record = alert.as_dict()
         # Alerts still fire for allowlisted sources; the allowlist only ever
         # stops enforcement (ADR-0001).
-        record["allowlisted"] = src in cfg.allowlist
-        record["wall"] = round(time.time(), 3)  # for cross-VM scoring
+        allowlisted = src in cfg.allowlist
+        wall = time.time()
+        record["allowlisted"] = allowlisted
+        record["wall"] = round(wall, 3)  # for cross-VM scoring
+        prof, changes = profiler.observe(alert, wall, allowlisted)
+        if prof is not None:
+            record["threat_score"] = round(prof.score, 1)
+            record["reputation"] = prof.reputation
+            record["identity"] = prof.identity
         emit(record)
+        for change in changes:
+            emit(change | {"wall": record["wall"]})
 
     stop = False
 
@@ -192,9 +219,13 @@ def _run(cfg: Config, loader_path: Path, packets: bool) -> int:
             "xdp_mode": loader.mode,
             "mode": cfg.mode,
             "local": sorted(str(a) for a in local),
+            "profiles": len(profiler.profiles),
+            "geoip": geoip.source,
         }
     )
-    last_expire = last_slow_expire = last_prune = time.monotonic()
+    for warning in warnings:
+        emit({"event": "profiler_warning", "message": warning})
+    last_expire = last_slow_expire = last_prune = last_save = time.monotonic()
     with loader:
         try:
             for ev in loader.events(timeout=0.5):
@@ -251,6 +282,7 @@ def _run(cfg: Config, loader_path: Path, packets: bool) -> int:
                         continue
                     table.mark_verified(ev.src, ev.sport, ev.dst, ev.dport, ev.ts)
                     detectors.handshake_verified(ev.src, ev.dport)
+                    profiler.handshake_verified(ev.src, time.time())
                     emit(
                         {
                             "event": "verified",
@@ -282,13 +314,21 @@ def _run(cfg: Config, loader_path: Path, packets: bool) -> int:
                 if now - last_prune >= 3600.0 and _event_log is not None:
                     _event_log.prune()
                     last_prune = now
+                if now - last_save >= cfg.profiler.save_seconds:
+                    for change in profiler.decay(time.time()):
+                        emit(change)
+                    save_profiles(profiler)
+                    last_save = now
                 if now - last_slow_expire >= 60.0:
                     detectors.slow.expire(now)
                     last_slow_expire = now
         except IngestError as exc:
             if not stop:  # Ctrl+C reaches the loader too; its exit is expected then
                 print(f"pwdog: {exc}", file=sys.stderr)
+                save_profiles(profiler)
                 return 1
+    save_profiles(profiler)
+    geoip.close()
     emit(
         {
             "event": "stopped",
@@ -297,6 +337,8 @@ def _run(cfg: Config, loader_path: Path, packets: bool) -> int:
             "source_evictions": table.counters.source_evictions,
             "fragment_evictions": detectors.fragment.reassembler.evicted,
             "log_errors": _event_log.counters.errors if _event_log else 0,
+            "profiles": len(profiler.profiles),
+            "profile_evictions": profiler.evicted,
         }
     )
     return 0

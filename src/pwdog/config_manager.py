@@ -166,6 +166,33 @@ class LoggingConfig:
     raw_events: bool = False  # also log every packet/fragment to network_logs.log
 
 
+# profiler: name -> (default, minimum, maximum)   (Phase 6, ADR-0017)
+PROFILER_LIMITS: dict[str, tuple[int, int, int]] = {
+    "max_profiles": (10000, 64, 1_000_000),
+    "history": (50, 1, 1000),
+    "half_life_hours": (24, 1, 720),
+    "medium_score": (30, 1, 100),
+    "high_score": (70, 1, 100),
+    "save_seconds": (10, 1, 3600),
+}
+PROFILER_PATHS = ("geoip_city_db", "geoip_asn_db")
+
+
+@dataclass(frozen=True)
+class ProfilerConfig:
+    enabled: bool = True
+    max_profiles: int = 10000
+    history: int = 50  # newest alerts kept per profile
+    half_life_hours: int = 24  # threat score halves after this long without new alerts
+    medium_score: int = 30
+    high_score: int = 70
+    save_seconds: int = 10
+    # Offline GeoIP databases (MMDB). Empty = no geolocation. Relative paths are
+    # relative to the sensor's working directory, like logging.dir.
+    geoip_city_db: str = ""
+    geoip_asn_db: str = ""
+
+
 @dataclass(frozen=True)
 class Config:
     """One validated, immutable configuration snapshot."""
@@ -178,6 +205,7 @@ class Config:
     log_level: str = "INFO"
     detection: DetectionConfig = DetectionConfig()
     logging: LoggingConfig = LoggingConfig()
+    profiler: ProfilerConfig = ProfilerConfig()
 
     @property
     def enforcing(self) -> bool:
@@ -221,7 +249,7 @@ def parse_config(text: str) -> Config:
     problems: list[str] = []
     known = {
         "version", "interface", "mode", "allowlist", "flow_table", "log_level", "detection",
-        "logging",
+        "logging", "profiler",
     }  # fmt: skip
     for key in sorted(set(raw) - known):
         problems.append(f"unknown key {key!r}")  # catches typos like "allow_list"
@@ -288,6 +316,7 @@ def parse_config(text: str) -> Config:
 
     detection = _parse_detection(raw.get("detection", {}), problems)
     logging_cfg = _parse_logging(raw.get("logging", {}), problems)
+    profiler = _parse_profiler(raw.get("profiler", {}), problems)
 
     if problems:
         raise ConfigError(problems)
@@ -300,7 +329,41 @@ def parse_config(text: str) -> Config:
         log_level=log_level,
         detection=detection,
         logging=logging_cfg,
+        profiler=profiler,
     )
+
+
+def _parse_profiler(raw: Any, problems: list[str]) -> ProfilerConfig:
+    if not isinstance(raw, dict):
+        problems.append("'profiler' must be an object")
+        return ProfilerConfig()
+    before = len(problems)
+    for key in sorted(set(raw) - set(PROFILER_LIMITS) - set(PROFILER_PATHS) - {"enabled"}):
+        problems.append(f"unknown key 'profiler.{key}'")
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        problems.append(f"'profiler.enabled' must be true or false, got {enabled!r}")
+    values: dict[str, Any] = {"enabled": enabled}
+    for key in PROFILER_PATHS:
+        path = raw.get(key, "")
+        if not isinstance(path, str) or len(path) > 4096 or "\0" in path:
+            problems.append(f"'profiler.{key}' must be a path or \"\", got {path!r}")
+        else:
+            values[key] = path
+    for key, (default, lo, hi) in PROFILER_LIMITS.items():
+        value = raw.get(key, default)
+        if not _is_int(value):
+            problems.append(f"'profiler.{key}' must be an integer, got {value!r}")
+        elif not lo <= value <= hi:
+            problems.append(f"'profiler.{key}' must be between {lo} and {hi}, got {value}")
+        else:
+            values[key] = value
+    if len(problems) != before:
+        return ProfilerConfig()
+    if values["medium_score"] >= values["high_score"]:
+        problems.append("profiler.medium_score must be below profiler.high_score")
+        return ProfilerConfig()
+    return ProfilerConfig(**values)
 
 
 def _parse_logging(raw: Any, problems: list[str]) -> LoggingConfig:

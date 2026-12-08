@@ -16,7 +16,7 @@ LOADER_CFLAGS := -O2 -g -Wall -Wextra -Werror -D_FORTIFY_SOURCE=2 -fstack-protec
                  -fPIE -pie -Wl,-z,relro,-z,now
 
 .DEFAULT_GOAL := help
-.PHONY: help venv install test lint verify env-report bpf install-loader run run-log score logs test-bpf clean
+.PHONY: help venv install test lint verify env-report bpf install-loader run run-log score logs profiles geoip test-bpf clean
 
 help:  ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-11s %s\n", $$1, $$2}'
@@ -75,6 +75,13 @@ run:  ## Run the sensor (alert only) with config/config.json; Ctrl+C stops it
 run-log:  ## Run the sensor, alerts only, also saved to notes/harness/sensor.jsonl
 	@mkdir -p notes/harness
 	$(VPY) -m pwdog.sensor --config config/config.json --alerts-only | tee notes/harness/sensor.jsonl
+
+profiles:  ## Attacker profiles, highest threat score first (logs/attacker_profiles.json)
+	$(VPY) -m pwdog.profiles list
+
+geoip:  ## Download the free DB-IP Lite GeoIP databases into geoip/ (no sudo)
+	scripts/fetch_geoip.sh geoip
+	$(VPY) -c "import maxminddb; [print(p, maxminddb.open_database(p).metadata().database_type) for p in ('geoip/dbip-city-lite.mmdb', 'geoip/dbip-asn-lite.mmdb')]"
 
 logs:  ## Log summary: counts by type, hash-chain check, newest 10 events (logs/)
 	$(VPY) -m pwdog.logs stats
