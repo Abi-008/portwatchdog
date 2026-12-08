@@ -66,6 +66,7 @@ Each row is a deliberate deviation from the original architecture, with the reas
 | Permanent blocks, no record | TTL on every block, evidence chain, revocable | False blocks heal and can be explained | ADR-0005 |
 | Config falls back to defaults and overwrites the admin's file | Fails closed at startup with every problem listed; reload keeps last good | Defaults had an empty allowlist; a typo could make the gateway blockable | ADR-0006 |
 | Per-IP state could be flushed by flooding | Tiered flow eviction + least-evidence source eviction | Memory is attacker-sized; plain LRU lets a scanner erase its own trail | ADR-0008 |
+| Python calls `portwall block-ip` via subprocess as root | Unprivileged Python talks to a capability-dropping C loader over a fixed 3-command protocol | No privileged parser of network input; crash fails open | ADR-0011 |
 | Runs as root | Exactly `CAP_BPF` + `CAP_NET_ADMIN` + `CAP_PERFMON`; no `CAP_NET_RAW` (XDP needs no raw socket) | Least privilege; fixes v1's "requires root" limitation | ADR-0010 |
 | Flat `src/pwdog-tool/` scripts | Installable `src/pwdog/` package (`pip install -e .`) | Importable, testable, versioned; module names kept 1:1 | Phase 0 |
 | No environment checks | `make verify` checks kernel, BTF, NIC driver, toolchain | Those facts decide the XDP toolchain; fail early, not mid-build | Phase 0 |
@@ -123,3 +124,26 @@ Each row is a deliberate deviation from the original architecture, with the reas
   per-tier expiry, slow scan accumulating across flow expiry, per-source port cap.
 - **Logging.** Eviction and expiry counters in `FlowTable.counters`; they feed
   the logger in Phase 5.
+
+### Phase 1: XDP ingest (`bpf/pwdog.bpf.c`, `bpf/pwdog_loader.c`, `src/pwdog/ingest.py`, `src/pwdog/sensor.py`)
+
+- **Purpose.** Kernel fast path: bounds-checked Ethernet/VLAN/IPv4/IPv6/TCP
+  parse, blocklist drop, one ring-buffer event per TCP segment (flags, TTL,
+  IP ID, window, fragment bits). `tp_btf/inet_sock_set_state` reports
+  SYN_RECV → ESTABLISHED as a verified source (ADR-0009). Python reads events
+  and feeds the flow table; `make run` logs them as JSON lines.
+- **Privilege (ADR-0010, ADR-0011).** Only `pwdog-loader` has capabilities,
+  and only until attach; then it drops all of them. XDP is link-attached, so
+  the host fails open if the loader dies.
+- **Security notes.** Every header read is bounds-checked (the verifier
+  enforces it); IHL < 5, TCP doff < 5 and truncated headers are counted as
+  malformed and passed, never trusted. Blocks always expire. The stdin command
+  protocol is fixed-form and length-limited; Python validates addresses and
+  TTLs before sending, the loader validates again.
+- **Limits (tracked).** Ingress only; IPv6 extension headers not walked; one
+  VLAN tag; non-first fragments counted, not reassembled (Phase 3).
+- **Tests.** `tests/test_ingest.py` (strict parsing of loader output);
+  `tests/test_bpf_integration.py`, 9 kernel tests in private network
+  namespaces (`make test-bpf`).
+- **Logging.** Loader `stats` counters: packets, tcp_events, ringbuf_full,
+  block_drops, malformed, fragments, non_tcp, verified.

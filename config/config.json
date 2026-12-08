@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "interface": "ens37",
+  "interface": "ens160",
   "mode": "alert_only",
   "allowlist": ["10.10.10.1/32"],
   "flow_table": {

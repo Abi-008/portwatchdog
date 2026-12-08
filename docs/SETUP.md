@@ -13,7 +13,7 @@ Contents: [Lab at a glance](#the-lab-at-a-glance) · [Quick reference](#quick-re
 [pwdog-attacker](#pwdog-attacker-kali) · [Lab network](#the-lab-network) ·
 [Git and GitHub](#git-and-github) · [Pull requests](#pull-requests) ·
 [Python environment](#python-environment) · [eBPF toolchain](#ebpf-toolchain) ·
-[Environment check](#environment-check-make-verify) · [Troubleshooting](#troubleshooting) ·
+[Environment check](#environment-check-make-verify) · [Build and run](#build-and-run-the-sensor) · [Troubleshooting](#troubleshooting) ·
 [Coming setups](#coming-setups)
 
 Words in `<angle brackets>` are placeholders: replace them, brackets included.
@@ -113,6 +113,8 @@ Two rules that keep the lab safe: **aim scans only at 10.10.10.10**, and
 | `bpftool version` | Check bpftool works for the running kernel |
 | `ls -l /sys/kernel/btf/vmlinux` | Check the kernel ships BTF |
 | `sudo bpftool prog show` · `sudo bpftool map show` | List loaded BPF programs · maps |
+| `make bpf` · `make install-loader` · `make run` | Build · install with capabilities · run the sensor |
+| `getcap /usr/local/libexec/pwdog/pwdog-loader` | Show the loader's capabilities |
 
 Memory hooks: where am I (`pwd`), what's here (`ls`), go there (`cd`) · look, pack, seal, ship (`status`, `add`, `commit`, `push`).
 
@@ -410,6 +412,40 @@ kernel update or VM hardware change, and commit the new report.
 | `[WARN] venv` | You ran it without activating the venv | Harmless for `make verify` |
 | `[WARN] nic no interface given…` | No card has a 10.10.10.x address | Pass `IFACE=<card>`, or fix the lab network |
 
+## Build and run the sensor
+
+**Why.** The XDP program is C compiled to BPF bytecode, plus a small C
+loader that attaches it. The loader is the only file that gets capabilities
+(ADR-0011), so it is installed root-owned where you can't swap it.
+
+```bash
+cd ~/code/portwatchdog
+make bpf                 # builds build/bpf/pwdog-loader (no sudo)
+make install-loader      # sudo: copies it to /usr/local/libexec/pwdog/ and grants 3 capabilities
+make run                 # the sensor, as you (not root); Ctrl+C stops it
+```
+
+`make install-loader` ends by printing
+`/usr/local/libexec/pwdog/pwdog-loader cap_bpf,cap_net_admin,cap_perfmon=ep`.
+Re-run it after every `make bpf` (a rebuilt file has no capabilities).
+
+**You should see** from `make run`: a `started` line with `"xdp_mode":"native"`,
+then one `packet` line per TCP segment that reaches `ens160`. From Kali:
+`sudo nmap -sS -p 1-100 10.10.10.10` gives one `"flags":"S"` line per port;
+`sudo nmap -sX -p 80 10.10.10.10` gives `"flags":"FPU"` (Xmas).
+
+**Kernel tests:** `make test-bpf` (sudo) builds a private two-namespace
+network and checks probes, blocking, expiry, verification and fail-open. It
+never touches `ens160`.
+
+| You see | Fix |
+|---|---|
+| `bpftool: command not found` / `WARNING: bpftool not found for kernel` | Run the eBPF toolchain section |
+| `loader not found: /usr/local/libexec/pwdog/pwdog-loader` | `make install-loader` |
+| `load failed: Operation not permitted` | Capabilities missing: `make install-loader` again (rebuilds lose them) |
+| `"xdp_mode":"generic"` | The card isn't vmxnet3: `make verify IFACE=ens160` |
+| No `packet` lines during a scan | Scanning the wrong address, or Kali's lab card is down: `ping -c 3 10.10.10.10` from Kali |
+
 ## Troubleshooting
 
 | You see | Means | Fix |
@@ -437,7 +473,7 @@ Each lands here as its own section when its phase starts.
 | eBPF toolchain | Added 2026-12-08 | clang, libbpf, bpftool |
 | Environment check | Added 2026-12-08 | `make verify`, `make env-report` |
 | Pull requests | Added 2026-12-08 | Testing a branch, merging |
-| Running without root | Phase 1 | `CAP_BPF` + `CAP_NET_ADMIN` + `CAP_PERFMON` via `setcap`/systemd, not sudo (ADR-0010) |
+| Build and run the sensor | Added 2026-12-08 | `make bpf`, `make install-loader` (capabilities instead of root), `make run`, `make test-bpf` |
 | Test harness | Phase 2 | Running scans from Kali and reading results |
 | VPS sensor | End of Phase 1 | Small cloud server, SSH lockdown, capture-only sensor |
 | systemd service | Phase 10 | Running PortWatchdog as a service |

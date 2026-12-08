@@ -7,9 +7,16 @@ PY      ?= python3
 VENV    := .venv
 VPY     := $(VENV)/bin/python
 IFACE   ?=
+BPFTOOL ?= bpftool
+CLANG   ?= clang
+BUILD   := build/bpf
+LIBEXEC := /usr/local/libexec/pwdog
+# Hardened userspace build: fortify, stack protector, full RELRO, PIE.
+LOADER_CFLAGS := -O2 -g -Wall -Wextra -Werror -D_FORTIFY_SOURCE=2 -fstack-protector-strong \
+                 -fPIE -pie -Wl,-z,relro,-z,now
 
 .DEFAULT_GOAL := help
-.PHONY: help venv install test lint verify env-report clean
+.PHONY: help venv install test lint verify env-report bpf install-loader run test-bpf clean
 
 help:  ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-11s %s\n", $$1, $$2}'
@@ -36,6 +43,37 @@ verify:  ## Check kernel, BTF, NIC driver and BPF toolchain (IFACE=<card> option
 env-report:  ## Save the verify output to notes/env-report.txt (commit it)
 	@{ echo "# $$(hostname) $$(date -Iseconds)"; scripts/verify_env.sh $(IFACE); } | tee notes/env-report.txt
 	@echo "saved notes/env-report.txt"
+
+bpf: $(BUILD)/pwdog-loader  ## Build the XDP program and its loader
+
+$(BUILD):
+	mkdir -p $@
+
+# vmlinux.h: every kernel type, generated from this kernel's BTF (CO-RE).
+$(BUILD)/vmlinux.h: | $(BUILD)
+	$(BPFTOOL) btf dump file /sys/kernel/btf/vmlinux format c > $@
+
+$(BUILD)/pwdog.bpf.o: bpf/pwdog.bpf.c bpf/pwdog.h $(BUILD)/vmlinux.h
+	$(CLANG) -O2 -g -Wall -target bpf -D__TARGET_ARCH_x86 -I$(BUILD) -Ibpf -c $< -o $@
+
+# The skeleton embeds the BPF object in a C header with typed handles to it.
+$(BUILD)/pwdog.skel.h: $(BUILD)/pwdog.bpf.o
+	$(BPFTOOL) gen skeleton $< name pwdog_bpf > $@
+
+$(BUILD)/pwdog-loader: bpf/pwdog_loader.c bpf/pwdog.h $(BUILD)/pwdog.skel.h
+	$(CC) $(LOADER_CFLAGS) -I$(BUILD) -Ibpf $< -o $@ -lbpf -lelf -lz
+
+install-loader: bpf  ## (sudo) Install the loader root-owned with exactly 3 capabilities
+	sudo install -d -o root -g root -m 0755 $(LIBEXEC)
+	sudo install -o root -g $$(id -gn) -m 0750 $(BUILD)/pwdog-loader $(LIBEXEC)/pwdog-loader
+	sudo setcap cap_bpf,cap_net_admin,cap_perfmon=ep $(LIBEXEC)/pwdog-loader
+	getcap $(LIBEXEC)/pwdog-loader
+
+run:  ## Run the sensor (alert only) with config/config.json; Ctrl+C stops it
+	$(VPY) -m pwdog.sensor --config config/config.json
+
+test-bpf: bpf  ## (sudo) Kernel integration tests in private network namespaces
+	sudo $(VPY) -m pytest tests/test_bpf_integration.py -v
 
 clean:  ## Remove build and test leftovers (keeps .venv)
 	rm -r -f build dist src/pwdog.egg-info .pytest_cache .ruff_cache

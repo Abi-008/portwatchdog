@@ -16,3 +16,4 @@ Records are never edited after acceptance; a later ADR supersedes them.
 | [0008](0008-bounded-tiered-tables.md) | Bounded tables, tiered flow eviction, least-evidence source eviction | Memory is attacker-sized; plain LRU can be flushed |
 | [0009](0009-verification-from-kernel-tcp-state.md) | Verified only via the kernel's TCP state (tracepoint) | An ACK on the wire is not proof; the kernel's ISN check is |
 | [0010](0010-capability-set.md) | Run with CAP_BPF + CAP_NET_ADMIN + CAP_PERFMON, not root, no CAP_NET_RAW | Each capability maps to one kernel action the sensor performs |
+| [0011](0011-privilege-split-loader.md) | C loader holds caps only to attach, then drops all; Python has none; fails open | A Python parser bug gains no privilege; a crash can't leave stale blocks |

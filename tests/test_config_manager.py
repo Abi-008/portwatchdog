@@ -33,7 +33,7 @@ def problems_of(text: str) -> list[str]:
 
 def test_shipped_example_config_is_valid() -> None:
     cfg = load_config(REPO_CONFIG)
-    assert cfg.interface == "ens37"
+    assert cfg.interface == "ens160"
     assert cfg.mode == "alert_only" and not cfg.enforcing
     assert "10.10.10.1" in cfg.allowlist
 

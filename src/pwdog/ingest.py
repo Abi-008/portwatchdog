@@ -132,7 +132,7 @@ class Loader:
         if not path.is_file():
             raise IngestError(f"loader not found: {path} (run: make bpf && make caps)")
         # argv list, no shell: the interface name can't inject anything.
-        self.proc = subprocess.Popen(  # noqa: S603
+        self.proc = subprocess.Popen(  # noqa: S603 - fixed argv, no shell
             [str(path), "--iface", iface],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -147,7 +147,8 @@ class Loader:
 
     # -------------------------------------------------------------- reading
     def _read_line(self, timeout: float) -> str | None:
-        assert self.proc.stdout is not None
+        if self.proc.stdout is None:
+            raise IngestError("loader stdout not connected")
         while "\n" not in self._buf:
             r, _, _ = select.select([self.proc.stdout], [], [], timeout)
             if not r:
@@ -190,7 +191,8 @@ class Loader:
 
     # -------------------------------------------------------------- commands
     def _send(self, cmd: str) -> None:
-        assert self.proc.stdin is not None
+        if self.proc.stdin is None or self.proc.stdin.closed:
+            raise IngestError("loader stdin closed")
         self.proc.stdin.write(cmd + "\n")
         self.proc.stdin.flush()
 
