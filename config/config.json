@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "interface": "ens37",
+  "mode": "alert_only",
+  "allowlist": ["10.10.10.1/32"],
+  "flow_table": {
+    "max_flows": 65536,
+    "max_sources": 16384,
+    "pre_handshake_timeout": 30,
+    "unverified_timeout": 120,
+    "verified_timeout": 600,
+    "source_timeout": 3600
+  },
+  "log_level": "INFO"
+}

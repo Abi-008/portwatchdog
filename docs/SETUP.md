@@ -437,7 +437,7 @@ Each lands here as its own section when its phase starts.
 | eBPF toolchain | Added 2026-12-08 | clang, libbpf, bpftool |
 | Environment check | Added 2026-12-08 | `make verify`, `make env-report` |
 | Pull requests | Added 2026-12-08 | Testing a branch, merging |
-| Running without root | Phase 1 | `CAP_NET_RAW`, `CAP_BPF`, `CAP_NET_ADMIN` via capabilities, not sudo |
+| Running without root | Phase 1 | `CAP_BPF` + `CAP_NET_ADMIN` + `CAP_PERFMON` via `setcap`/systemd, not sudo (ADR-0010) |
 | Test harness | Phase 2 | Running scans from Kali and reading results |
 | VPS sensor | End of Phase 1 | Small cloud server, SSH lockdown, capture-only sensor |
 | systemd service | Phase 10 | Running PortWatchdog as a service |
