@@ -218,3 +218,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# PortWatchdog
+.venv/
+*.o
+*.skel.h
+bpf/vmlinux.h

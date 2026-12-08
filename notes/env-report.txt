@@ -1,0 +1,17 @@
+# pwdog-dev 2026-12-08T19:37:03+05:30
+PortWatchdog environment check
+------------------------------
+[PASS] kernel     7.0.0-38-generic (>= 6.6: vmxnet3 native XDP available)
+[PASS] btf        /sys/kernel/btf/vmlinux present (7119843 bytes): CO-RE builds will work
+[PASS] nic        ens160 driver vmxnet3: native XDP
+[PASS] clang      18.1.3
+[PASS] llvm-strip 18.1.3
+[PASS] bpftool    bpftool v7.7.0
+[PASS] libbpf     headers in /usr/include/bpf
+[PASS] bpf-jit    enabled (1)
+[PASS] python     3.12.3
+[WARN] venv       no virtual environment active
+       fix: source .venv/bin/activate   (or: make install)
+[PASS] setcap     setcap/getcap available
+------------------------------
+summary: 0 failed, 1 warnings
