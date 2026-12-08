@@ -1,0 +1,261 @@
+"""Load, validate and live-reload the PortWatchdog configuration (schema v1).
+
+Design (ADR-0006): configuration errors fail closed.
+
+* At startup, a missing, unreadable or invalid file stops the sensor with a
+  list of every problem. v1 instead fell back to built-in defaults and even
+  overwrote the admin's file with them, which silently dropped the allowlist
+  and could get the gateway blocked.
+* On live reload, a bad file is rejected and the last good snapshot stays in
+  force; the errors are returned so they can be logged.
+
+The file is root-owned input to a process that holds network capabilities,
+so parsing is strict: unknown keys, duplicate keys, NaN/Infinity, booleans
+where numbers belong, world-writable files and files over 1 MiB are refused.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import stat
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from pwdog.netset import NetSet, NetSetError
+
+DEFAULT_PATH = Path("/etc/portwatchdog/config.json")
+MAX_BYTES = 1 << 20  # 1 MiB
+SCHEMA_VERSION = 1
+MODES = ("alert_only", "enforce")
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
+IFACE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,14}")
+
+# name -> (default, minimum, maximum)
+FLOW_TABLE_LIMITS: dict[str, tuple[int, int, int]] = {
+    "max_flows": (65536, 64, 4_194_304),
+    "max_sources": (16384, 64, 1_048_576),
+    "pre_handshake_timeout": (30, 1, 3600),
+    "unverified_timeout": (120, 1, 86400),
+    "verified_timeout": (600, 1, 86400),
+    "source_timeout": (3600, 1, 7 * 86400),
+}
+
+
+class ConfigError(Exception):
+    """The configuration is invalid. `problems` lists every issue found."""
+
+    def __init__(self, problems: list[str]) -> None:
+        self.problems = problems
+        super().__init__("invalid configuration:\n  - " + "\n  - ".join(problems))
+
+
+@dataclass(frozen=True)
+class FlowTableConfig:
+    max_flows: int = 65536
+    max_sources: int = 16384
+    pre_handshake_timeout: int = 30
+    unverified_timeout: int = 120
+    verified_timeout: int = 600
+    source_timeout: int = 3600
+
+
+@dataclass(frozen=True)
+class Config:
+    """One validated, immutable configuration snapshot."""
+
+    version: int
+    interface: str
+    mode: str = "alert_only"
+    allowlist: NetSet = NetSet()
+    flow_table: FlowTableConfig = FlowTableConfig()
+    log_level: str = "INFO"
+
+    @property
+    def enforcing(self) -> bool:
+        return self.mode == "enforce"
+
+
+# --------------------------------------------------------------------------- parsing
+
+
+def _reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    # json.loads keeps the LAST duplicate silently; two "mode" keys would make
+    # the file mean something different from what a reviewer reads first.
+    seen: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in seen:
+            raise ValueError(f"duplicate key {key!r}")
+        seen[key] = value
+    return seen
+
+
+def _reject_constant(name: str) -> None:
+    raise ValueError(f"{name} is not valid JSON")
+
+
+def _is_int(value: Any) -> bool:
+    # bool is a subclass of int in Python: `"max_flows": true` would become 1.
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def parse_config(text: str) -> Config:
+    """Validate JSON text against schema v1. Raises ConfigError listing every problem."""
+    try:
+        raw = json.loads(
+            text, object_pairs_hook=_reject_duplicates, parse_constant=_reject_constant
+        )
+    except ValueError as exc:  # JSONDecodeError is a ValueError
+        raise ConfigError([f"not valid JSON: {exc}"]) from None
+    if not isinstance(raw, dict):
+        raise ConfigError(["top level must be a JSON object"])
+
+    problems: list[str] = []
+    known = {"version", "interface", "mode", "allowlist", "flow_table", "log_level"}
+    for key in sorted(set(raw) - known):
+        problems.append(f"unknown key {key!r}")  # catches typos like "allow_list"
+
+    version = raw.get("version")
+    if version is None:
+        problems.append("missing required key 'version'")
+    elif not _is_int(version) or version != SCHEMA_VERSION:
+        problems.append(f"'version' must be {SCHEMA_VERSION}, got {version!r}")
+
+    interface = raw.get("interface")
+    if interface is None:
+        problems.append("missing required key 'interface'")
+    elif not isinstance(interface, str) or not IFACE_RE.fullmatch(interface):
+        problems.append(f"'interface' is not a valid interface name: {interface!r}")
+
+    mode = raw.get("mode", "alert_only")
+    if mode not in MODES:
+        problems.append(f"'mode' must be one of {MODES}, got {mode!r}")
+
+    log_level = raw.get("log_level", "INFO")
+    if log_level not in LOG_LEVELS:
+        problems.append(f"'log_level' must be one of {LOG_LEVELS}, got {log_level!r}")
+
+    allowlist = NetSet()
+    raw_allow = raw.get("allowlist", [])
+    if not isinstance(raw_allow, list):
+        problems.append("'allowlist' must be a list of CIDR strings")
+    else:
+        try:
+            allowlist = NetSet.parse(raw_allow)
+        except NetSetError as exc:
+            problems.append(f"'allowlist': {exc}")
+
+    flow_table = FlowTableConfig()
+    raw_ft = raw.get("flow_table", {})
+    if not isinstance(raw_ft, dict):
+        problems.append("'flow_table' must be an object")
+    else:
+        values: dict[str, int] = {}
+        for key in sorted(set(raw_ft) - set(FLOW_TABLE_LIMITS)):
+            problems.append(f"unknown key 'flow_table.{key}'")
+        for key, (default, lo, hi) in FLOW_TABLE_LIMITS.items():
+            value = raw_ft.get(key, default)
+            if not _is_int(value):
+                problems.append(f"'flow_table.{key}' must be an integer, got {value!r}")
+            elif not lo <= value <= hi:
+                problems.append(f"'flow_table.{key}' must be between {lo} and {hi}, got {value}")
+            else:
+                values[key] = value
+        if len(values) == len(FLOW_TABLE_LIMITS):
+            flow_table = FlowTableConfig(**values)
+            # A flow must not outlive its own promotion: a half-open flow that
+            # lives longer than a verified one would invert the eviction tiers.
+            if not (
+                flow_table.pre_handshake_timeout
+                <= flow_table.unverified_timeout
+                <= flow_table.verified_timeout
+            ):
+                problems.append(
+                    "flow_table timeouts must satisfy "
+                    "pre_handshake_timeout <= unverified_timeout <= verified_timeout"
+                )
+
+    if problems:
+        raise ConfigError(problems)
+    return Config(
+        version=int(version),
+        interface=str(interface),
+        mode=mode,
+        allowlist=allowlist,
+        flow_table=flow_table,
+        log_level=log_level,
+    )
+
+
+def read_config_file(path: Path) -> str:
+    """Read the config file safely: regular file, not world-writable, at most 1 MiB.
+
+    The checks run on the open file descriptor (fstat), not the path, so the
+    file can't be swapped between the check and the read (TOCTOU).
+    """
+    # O_NONBLOCK: opening a FIFO planted at the path must not hang startup.
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise ConfigError([f"cannot open {path}: {exc.strerror}"]) from None
+    try:
+        st = os.fstat(fd)
+        problems = []
+        if not stat.S_ISREG(st.st_mode):
+            problems.append(f"{path} is not a regular file")
+        elif st.st_mode & stat.S_IWOTH:
+            # Anyone on the box could rewrite the allowlist or switch to enforce.
+            problems.append(f"{path} is world-writable (chmod o-w {path})")
+        if problems:
+            raise ConfigError(problems)
+        chunks = []
+        remaining = MAX_BYTES + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(remaining, 65536))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+    finally:
+        os.close(fd)
+    if len(data) > MAX_BYTES:
+        raise ConfigError([f"{path} is larger than {MAX_BYTES} bytes"])
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ConfigError([f"{path} is not valid UTF-8"]) from None
+
+
+def load_config(path: Path | str = DEFAULT_PATH) -> Config:
+    """Read and validate a config file. Raises ConfigError (fail closed)."""
+    return parse_config(read_config_file(Path(path)))
+
+
+class ConfigManager:
+    """Holds the current config snapshot and reloads it without ever going invalid."""
+
+    def __init__(self, path: Path | str = DEFAULT_PATH) -> None:
+        self.path = Path(path)
+        self._lock = threading.Lock()
+        self._config = load_config(self.path)  # startup: errors propagate, sensor stops
+
+    def get_config(self) -> Config:
+        """The current snapshot. Callers keep a reference for one unit of work,
+        so a reload mid-packet can't give them half-old, half-new settings."""
+        return self._config
+
+    def reload(self) -> list[str]:
+        """Re-read the file. Returns [] on success, or the problems (old config kept)."""
+        try:
+            new = load_config(self.path)
+        except ConfigError as exc:
+            return exc.problems
+        with self._lock:
+            self._config = new
+        return []
+

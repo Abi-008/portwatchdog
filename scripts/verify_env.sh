@@ -123,6 +123,15 @@ check_iface() {
     elif command -v ethtool >/dev/null 2>&1; then
         driver="$(ethtool -i "$IFACE" 2>/dev/null | awk '/^driver:/ {print $2}')"
     fi
+    # Catch the easy mistake of checking the NAT card instead of the lab card.
+    if command -v ip >/dev/null 2>&1; then
+        local addrs
+        addrs="$(ip -o -4 addr show dev "$IFACE" 2>/dev/null | awk '{print $4}')"
+        if [[ -n "$addrs" && "$addrs" != *"$LAB_PREFIX"* ]]; then
+            warn lab "$IFACE has ${addrs//$'\n'/ }, not a ${LAB_PREFIX}x address: is this the lab card?" \
+                 "ip -br addr; pass the card that holds ${LAB_PREFIX}10"
+        fi
+    fi
     if [[ -z "$driver" ]]; then
         warn nic "$IFACE: could not read its driver" "sudo apt install -y ethtool; ethtool -i $IFACE"
         return
@@ -215,7 +224,9 @@ check_python() {
     else
         fail python "$ver is older than 3.12" "use Ubuntu 24.04's python3"
     fi
-    if [[ -z "${VIRTUAL_ENV:-}" ]]; then
+    if [[ -z "${VIRTUAL_ENV:-}" && -x .venv/bin/python ]]; then
+        pass venv ".venv present (make targets use it directly)"
+    elif [[ -z "${VIRTUAL_ENV:-}" ]]; then
         warn venv "no virtual environment active" "source .venv/bin/activate   (or: make install)"
     else
         pass venv "$VIRTUAL_ENV"

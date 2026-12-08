@@ -11,7 +11,9 @@ Records are never edited after acceptance; a later ADR supersedes them.
 | [0003](0003-flow-state-tracking.md) | Track state per flow, not counters per IP | Slow and distributed scans hide under per-IP counters |
 | [0004](0004-fast-path-slow-path.md) | Fast path in the kernel, slow path in Python, joined by BPF maps | Reflex in the kernel, judgment in Python |
 | [0005](0005-revocable-auditable-enforcement.md) | Every block has an expiry and cites its evidence | Wrong blocks must be explainable and undoable |
-
-Decided in Phase 1 chats, to be committed with the Phase 1 code: 0006 config
-errors fail closed, 0007 direction-free flow key, 0008 bounded flow tiers,
-0009 verification via kernel TCP state.
+| [0006](0006-config-errors-fail-closed.md) | Config errors fail closed; reload keeps last good | v1's silent defaults could make the gateway blockable |
+| [0007](0007-direction-free-flow-key.md) | Direction-free flow key, initiator in the record | One record per conversation; initiator decides who is probing |
+| [0008](0008-bounded-tiered-tables.md) | Bounded tables, tiered flow eviction, least-evidence source eviction | Memory is attacker-sized; plain LRU can be flushed |
+| [0009](0009-verification-from-kernel-tcp-state.md) | Verified only via the kernel's TCP state (tracepoint) | An ACK on the wire is not proof; the kernel's ISN check is |
+| [0010](0010-capability-set.md) | Run with CAP_BPF + CAP_NET_ADMIN + CAP_PERFMON, not root, no CAP_NET_RAW | Each capability maps to one kernel action the sensor performs |
+| [0011](0011-privilege-split-loader.md) | C loader holds caps only to attach, then drops all; Python has none; fails open | A Python parser bug gains no privilege; a crash can't leave stale blocks |

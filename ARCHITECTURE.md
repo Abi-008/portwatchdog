@@ -64,7 +64,10 @@ Each row is a deliberate deviation from the original architecture, with the reas
 | Per-IP counters in time windows | Per-flow TCP state + per-source evidence | Catches slow scans, fewer false positives from benign bursts | ADR-0003 |
 | Python sees every packet; block via CLI subprocess | Kernel fast path, Python slow path, BPF maps between | Line-rate drops; no shell or rule-string parsing on the block path | ADR-0004 |
 | Permanent blocks, no record | TTL on every block, evidence chain, revocable | False blocks heal and can be explained | ADR-0005 |
-| Runs as root | Capabilities only: `CAP_NET_RAW`/`CAP_BPF`/`CAP_NET_ADMIN` (+ `CAP_PERFMON` for the tracepoint) | Least privilege; fixes v1's "requires root" limitation | Phase 1 |
+| Config falls back to defaults and overwrites the admin's file | Fails closed at startup with every problem listed; reload keeps last good | Defaults had an empty allowlist; a typo could make the gateway blockable | ADR-0006 |
+| Per-IP state could be flushed by flooding | Tiered flow eviction + least-evidence source eviction | Memory is attacker-sized; plain LRU lets a scanner erase its own trail | ADR-0008 |
+| Python calls `portwall block-ip` via subprocess as root | Unprivileged Python talks to a capability-dropping C loader over a fixed 3-command protocol | No privileged parser of network input; crash fails open | ADR-0011 |
+| Runs as root | Exactly `CAP_BPF` + `CAP_NET_ADMIN` + `CAP_PERFMON`; no `CAP_NET_RAW` (XDP needs no raw socket) | Least privilege; fixes v1's "requires root" limitation | ADR-0010 |
 | Flat `src/pwdog-tool/` scripts | Installable `src/pwdog/` package (`pip install -e .`) | Importable, testable, versioned; module names kept 1:1 | Phase 0 |
 | No environment checks | `make verify` checks kernel, BTF, NIC driver, toolchain | Those facts decide the XDP toolchain; fail early, not mid-build | Phase 0 |
 
@@ -87,3 +90,60 @@ Each row is a deliberate deviation from the original architecture, with the reas
   headers, and hostile interface names.
 - **Logging.** `make env-report` saves the output to `notes/env-report.txt`,
   committed so the build decisions it drives are on record.
+
+### Phase 1: allowlist sets (`src/pwdog/netset.py`)
+
+- **Purpose.** Immutable set of IPv4/IPv6 networks with membership tests; backs the allowlist.
+- **Security notes.** Strict CIDR parsing: host bits set is an error, entries
+  wider than /8 (v4) or /16 (v6) are refused, all bad entries reported at once.
+  IPv4-mapped IPv6 addresses match their IPv4 entry, so `::ffff:10.0.0.1`
+  can't slip past an allowlist written in IPv4.
+- **Tests.** `tests/test_netset.py`.
+
+### Phase 1: configuration (`src/pwdog/config_manager.py`, `config/config.json`)
+
+- **Purpose.** Load and validate schema v1, hand out immutable snapshots, live reload.
+- **Schema v1.** `version` (required, 1), `interface` (required), `mode`
+  (`alert_only` default | `enforce`), `allowlist` (CIDRs), `flow_table`
+  {`max_flows` 65536, `max_sources` 16384, `pre_handshake_timeout` 30,
+  `unverified_timeout` 120, `verified_timeout` 600, `source_timeout` 3600}, `log_level`.
+- **Security notes (ADR-0006).** Fail closed; unknown/duplicate keys,
+  NaN/Infinity, bool-as-int, world-writable, non-regular (FIFO, directory) and
+  >1 MiB files refused; checks on the open fd, opened non-blocking.
+- **Tests.** `tests/test_config_manager.py`, including reload keeping the last good snapshot.
+
+### Phase 1: flow table (`src/pwdog/flow_table.py`)
+
+- **Purpose.** Per-flow TCP handshake state plus per-source evidence that detectors read.
+- **Design.** Direction-free key (ADR-0007); tiered, bounded eviction and
+  least-evidence-of-32 source eviction (ADR-0008); VERIFIED only through
+  `mark_verified()` from the kernel tracepoint (ADR-0009).
+- **Tests.** `tests/test_flow_table.py`: handshake states, NULL/FIN/Xmas/ACK
+  probes, SYN flood can't evict a verified flow, scanner survives the
+  source-flush attack (and the break-it test shows plain LRU would lose it),
+  per-tier expiry, slow scan accumulating across flow expiry, per-source port cap.
+- **Logging.** Eviction and expiry counters in `FlowTable.counters`; they feed
+  the logger in Phase 5.
+
+### Phase 1: XDP ingest (`bpf/pwdog.bpf.c`, `bpf/pwdog_loader.c`, `src/pwdog/ingest.py`, `src/pwdog/sensor.py`)
+
+- **Purpose.** Kernel fast path: bounds-checked Ethernet/VLAN/IPv4/IPv6/TCP
+  parse, blocklist drop, one ring-buffer event per TCP segment (flags, TTL,
+  IP ID, window, fragment bits). `tp_btf/inet_sock_set_state` reports
+  SYN_RECV → ESTABLISHED as a verified source (ADR-0009). Python reads events
+  and feeds the flow table; `make run` logs them as JSON lines.
+- **Privilege (ADR-0010, ADR-0011).** Only `pwdog-loader` has capabilities,
+  and only until attach; then it drops all of them. XDP is link-attached, so
+  the host fails open if the loader dies.
+- **Security notes.** Every header read is bounds-checked (the verifier
+  enforces it); IHL < 5, TCP doff < 5 and truncated headers are counted as
+  malformed and passed, never trusted. Blocks always expire. The stdin command
+  protocol is fixed-form and length-limited; Python validates addresses and
+  TTLs before sending, the loader validates again.
+- **Limits (tracked).** Ingress only; IPv6 extension headers not walked; one
+  VLAN tag; non-first fragments counted, not reassembled (Phase 3).
+- **Tests.** `tests/test_ingest.py` (strict parsing of loader output);
+  `tests/test_bpf_integration.py`, 9 kernel tests in private network
+  namespaces (`make test-bpf`).
+- **Logging.** Loader `stats` counters: packets, tcp_events, ringbuf_full,
+  block_drops, malformed, fragments, non_tcp, verified.
