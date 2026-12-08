@@ -1,0 +1,93 @@
+{
+  "target": "10.10.10.10",
+  "scenarios": [
+    {
+      "name": "syn",
+      "expect": [
+        "syn_scan"
+      ],
+      "start": 1796742230.0666869,
+      "end": 1796742230.2815173,
+      "rc": 0,
+      "what": "half-open SYN scan, 100 ports"
+    },
+    {
+      "name": "fin",
+      "expect": [
+        "fin_scan"
+      ],
+      "start": 1796742233.2820575,
+      "end": 1796742233.4799159,
+      "rc": 0,
+      "what": "FIN scan, 100 ports"
+    },
+    {
+      "name": "null",
+      "expect": [
+        "null_scan"
+      ],
+      "start": 1796742236.4803872,
+      "end": 1796742236.6854463,
+      "rc": 0,
+      "what": "NULL scan (no flags), 100 ports"
+    },
+    {
+      "name": "xmas",
+      "expect": [
+        "xmas_scan"
+      ],
+      "start": 1796742239.6857903,
+      "end": 1796742239.870834,
+      "rc": 0,
+      "what": "Xmas scan (FIN+PSH+URG), 100 ports"
+    },
+    {
+      "name": "ack",
+      "expect": [
+        "ack_scan"
+      ],
+      "start": 1796742242.8711815,
+      "end": 1796742243.0498588,
+      "rc": 0,
+      "what": "ACK scan (firewall mapping), 100 ports"
+    },
+    {
+      "name": "maimon",
+      "expect": [
+        "maimon_scan"
+      ],
+      "start": 1796742246.0499916,
+      "end": 1796742246.2203643,
+      "rc": 0,
+      "what": "Maimon scan (FIN+ACK), 100 ports"
+    },
+    {
+      "name": "connect",
+      "expect": [
+        "syn_scan"
+      ],
+      "start": 1796742249.2207031,
+      "end": 1796742249.3731108,
+      "rc": 0,
+      "what": "full-connect scan, 300 ports (re-alerts: doubled since the SYN scan)"
+    },
+    {
+      "name": "invalid",
+      "expect": [
+        "invalid_flags"
+      ],
+      "start": 1796742252.3734646,
+      "end": 1796742252.4422116,
+      "rc": 0,
+      "what": "one SYN+FIN packet: a flag combination no TCP stack sends"
+    },
+    {
+      "name": "benign",
+      "expect": [],
+      "start": 1796742255.4424481,
+      "end": 1796742257.516092,
+      "rc": 0,
+      "what": "20 normal connections to port 8080: must NOT alert"
+    }
+  ]
+}
