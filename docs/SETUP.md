@@ -451,8 +451,8 @@ never touches `ens160`.
 ## Scan harness
 
 **Why.** A detector is only as good as the attacks you've checked it against.
-The harness runs twelve fixed scenarios from Kali, records when each ran, and
-scores the sensor's alerts against them. Its results table is the evidence
+The harness runs nineteen fixed scenarios from Kali, records when each ran,
+and scores the sensor's alerts against them. Its results table is the evidence
 for the README.
 
 - Phase 3 (they run first): a slow `-T1` scan (about 3 minutes), a SYN scan
@@ -460,7 +460,15 @@ for the README.
   (`scripts/frag_probe.py`). They go first because a slow scan from a source
   the fast detector already flagged is, correctly, not reported again.
 - Phase 2: SYN, FIN, NULL, Xmas, ACK, Maimon, connect, one invalid SYN+FIN
-  packet, and a benign client.
+  packet.
+- Phase 4: a DNS zone-transfer attempt (`dig AXFR`), an ANY query, a server
+  version probe (`dig CH TXT version.bind`), a `dirb` directory brute force,
+  a 30-second `nikto` run, one Nmap NSE `http-title` request (its
+  User-Agent names Nmap; current Nikto's does not), and one request with a spoofed
+  `X-Forwarded-For: 127.0.0.1`. `dirb` runs before `nikto` on purpose: after
+  Nikto's thousands of paths, dirb's 959 would not double the count, so they
+  would not re-alert inside the cooldown.
+- Last, a benign client (20 normal connections) that must raise nothing.
 
 Run a subset with `--only slow,frag`. Restart the sensor between runs, since
 its memory of earlier scans changes what counts as new.
@@ -471,16 +479,23 @@ its memory of earlier scans changes what counts as new.
 **Each run**, three terminals:
 
 1. pwdog-dev, terminal A: `cd ~/code/portwatchdog && python3 -m http.server 8080`
-   (the open port the benign scenario talks to)
+   (the open port the benign, dirb, nikto and spoof scenarios talk to), and
+   terminal A2: `cd ~/code/portwatchdog && python3 scripts/dns_listener.py`
+   (a DNS server on 10.10.10.10:8053 that refuses everything; AXFR and ANY go
+   over TCP, so a handshake has to complete before the query is sent)
 2. pwdog-dev, terminal B: `cd ~/code/portwatchdog && make run-log` (leave it running)
 3. Kali: disconnect the NAT card (VMware below), then
    `cd ~/code/portwatchdog && git pull && sudo python3 scripts/harness.py run --target 10.10.10.10`
-   It takes about 6 minutes and writes `notes/harness/run.json`. Then
+   It takes about 8 minutes and writes `notes/harness/run.json`. Then
    `git add notes/harness/run.json && git commit -m "Harness run" && git push`
    (reconnect the NAT card first so the push reaches GitHub).
 4. pwdog-dev: stop terminal B (Ctrl+C), then `git pull && make score`.
 
-**You should see** a table ending in `12/12 scenarios passed`, saved to
+**Kali tools.** `nmap`, `hping3`, `dig`, `nikto` and `dirb` ship with Kali.
+The harness checks for each one it needs and prints the `apt install` line
+if one is missing.
+
+**You should see** a table ending in `19/19 scenarios passed`, saved to
 `notes/harness/results.md`. Commit it.
 
 ### Hands-off runs: Claude drives Kali over SSH
@@ -522,6 +537,7 @@ loader C code, you run one line yourself: `make install-loader test-bpf`.
 | You see | Fix |
 |---|---|
 | `benign connect failed: Connection refused` | Terminal A isn't running the http.server |
+| `dns_axfr` shows `none`, dig says `connection refused` | `scripts/dns_listener.py` isn't running on pwdog-dev |
 | `refusing: … is outside the lab network` | Target must be 10.10.10.x |
 | A scenario shows `none` | Was `make run-log` running during the run? Check `notes/harness/sensor.jsonl` has `alert` lines |
 | Everything shifted by one scenario | VM clocks differ by more than 2 s: `timedatectl` on both; VMware Tools keeps them in sync |
@@ -553,7 +569,7 @@ Each lands here as its own section when its phase starts.
 | eBPF toolchain | Added 2026-12-08 | clang, libbpf, bpftool |
 | Environment check | Added 2026-12-08 | `make verify`, `make env-report` |
 | Pull requests | Added 2026-12-08 | Testing a branch, merging |
-| Scan harness | Added 2026-12-08, Phase 3 scenarios 2026-12-09 | Twelve scan scenarios from Kali, `make run-log`, `make score`, hands-off runs over SSH |
+| Scan harness | Added 2026-12-08, Phase 3/4 scenarios 2026-12-09 | Nineteen scenarios from Kali, DNS listener, `make run-log`, `make score`, hands-off runs over SSH |
 | Build and run the sensor | Added 2026-12-08 | `make bpf`, `make install-loader` (capabilities instead of root), `make run`, `make test-bpf` |
 | Test harness | Phase 2 | Running scans from Kali and reading results |
 | VPS sensor | End of Phase 1 | Small cloud server, SSH lockdown, capture-only sensor |

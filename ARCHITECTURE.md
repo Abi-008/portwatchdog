@@ -50,6 +50,8 @@ Planned module layout (built phase by phase, not all at once):
 | `src/pwdog/signature_scan_detector.py` | Flag-based scan classification | 2 |
 | `src/pwdog/slow_scan_detector.py` | Low-and-slow scans | 3 |
 | `src/pwdog/fragment_detector.py` | Tiny/overlapping fragments, hidden-header rebuild | 3 |
+| `src/pwdog/app_detector.py` | DNS (AXFR/ANY/version) and HTTP (tools, paths, sweeps, spoof headers) recon | 4 |
+| `scripts/dns_listener.py` | Lab DNS server that refuses everything (harness target for AXFR) | 4 |
 | `src/pwdog/gate.py` | Verification-gated enforcement | 9 (pulled ahead) |
 | `scripts/verify_env.sh` | Environment check behind `make verify` | 0 |
 | `scripts/harness.py` | Scan test harness, run from the attacker VM | 2–3 |
@@ -72,6 +74,8 @@ Each row is a deliberate deviation from the original architecture, with the reas
 | Signature detector classifies every packet, unbounded per-IP state | First packet of remote-started flows only, handshake-verified ports withdrawn, bounded LRU state | Fewer false positives; memory can't be exhausted | ADR-0012 |
 | Inter-arrival check in the same per-IP window | Separate hour-long ledger; alerts only for scans the rate detector missed; reports gap regularity | `-T1`/`-T0` scans caught without slowing the fast path or raising burst false positives | ADR-0013 |
 | Scapy reassembles fragments after capture | XDP reports each piece before the kernel reassembles; userspace flags tiny/overlapping pieces and rebuilds only the TCP header | Sees the evasion itself, and still classifies the scan it hid; no payload copies to flood | ADR-0014 |
+| Every packet copied to Python; DNS/HTTP parsed with Scapy layers | Kernel sends ≤512 bytes of the first 2 segments, watched ports only; strict hand-written parsers | Bounded cost per flow; attacker bytes never reach a full protocol library; hex-only across the boundary | ADR-0015 |
+| User-Agent and header checks only | Also recon paths and directory-sweep rate, with static assets excluded | Tools fake User-Agents; they can't avoid asking for the paths they guess | ADR-0015 |
 | Runs as root | Exactly `CAP_BPF` + `CAP_NET_ADMIN` + `CAP_PERFMON`; no `CAP_NET_RAW` (XDP needs no raw socket) | Least privilege; fixes v1's "requires root" limitation | ADR-0010 |
 | Flat `src/pwdog-tool/` scripts | Installable `src/pwdog/` package (`pip install -e .`) | Importable, testable, versioned; module names kept 1:1 | Phase 0 |
 | No environment checks | `make verify` checks kernel, BTF, NIC driver, toolchain | Those facts decide the XDP toolchain; fail early, not mid-build | Phase 0 |
@@ -201,6 +205,29 @@ Each row is a deliberate deviation from the original architecture, with the reas
   scenarios `slow`, `frag`, `overlap` (12 in total).
 - **Logging.** Slow alerts add `probe_types`, `mean_gap`, `gap_cv`;
   fragment alerts add `datagrams`; `--packets` logs `fragment` records.
-- **Known misses.** Scans slower than one probe per 450 s (fewer than 8 in
+- **Known misses (Phase 3).** Scans slower than one probe per 450 s (fewer than 8 in
   an hour); distributed scans; overlaps beyond the first 24 bytes are still
   flagged, but the rebuilt header uses the first copy.
+
+### Phase 4: application-layer detection (`src/pwdog/app_detector.py`, `bpf/pwdog.bpf.c`)
+
+- **Purpose.** Recon that asks services questions: `dns_zone_transfer`,
+  `dns_any_query`, `dns_version_probe`, `http_scanner_ua`,
+  `http_recon_path`, `http_path_sweep`, `http_spoof_header`.
+- **Design (ADR-0015).** XDP emits `payload` events (≤512 bytes, IP-length
+  bounded) for UDP/TCP to ports in `detection.app.dns_ports`/`http_ports`,
+  first 2 data segments per TCP flow (LRU map). Python parses DNS questions
+  and HTTP request heads strictly and counts findings per source and type.
+- **Security notes.** Payload bytes cross as hex and are re-validated; parsers
+  reject malformed input instead of guessing; every string kept in an alert is
+  clipped to 120 printable characters; all state bounded (LRU sources, ≤4096
+  items each, windows). Port lists validated by config and again by the loader.
+- **Tests.** `tests/test_app_detector.py`; 22 kernel tests in total, including
+  payload watch-lists, two segments per flow, padding, the 512-byte cap and an
+  end-to-end DNS + HTTP run; harness scenarios `dns_axfr`, `dns_any`,
+  `dns_version`, `dirb`, `nikto`, `nse`, `spoof` (19 in total).
+- **Logging.** Alerts carry `query` (DNS), `method`, `path`, `user_agent` or
+  `header` (HTTP), `distinct` and the last 5 `samples`. Loader stat `payloads`.
+- **Known misses.** No TCP stream reassembly (junk-first or split requests);
+  HTTPS; DNS over non-watched ports.
+

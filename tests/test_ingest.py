@@ -9,6 +9,7 @@ from pwdog.ingest import (
     FragmentEvent,
     IngestError,
     PacketEvent,
+    PayloadEvent,
     VerifiedEvent,
     parse_line,
 )
@@ -71,3 +72,18 @@ def test_fragment_data_must_be_short_lowercase_hex(data: object) -> None:
            "offset": 0, "len": 8, "mf": 0, "proto": 6, "ttl": 1, "data": data}
     with pytest.raises(IngestError):
         parse_line(json.dumps(obj))
+
+
+def test_payload_line_becomes_typed_event() -> None:
+    line = ('{"kind":"payload","ts_ns":3000000000,"src":"10.10.10.20","dst":"10.10.10.10",'
+            '"proto":17,"sport":5353,"dport":53,"ttl":64,"len":2,"seq":0,"data":"abcd"}')
+    ev = parse_line(line)
+    assert isinstance(ev, PayloadEvent) and ev.data == b"\xab\xcd" and ev.dport == 53
+
+
+@pytest.mark.parametrize("change", [{"proto": 1}, {"data": "ab" * 513}, {"data": "XY"}])
+def test_bad_payload_rejected(change: dict) -> None:
+    obj = {"kind": "payload", "ts_ns": 1, "src": "10.10.10.20", "dst": "10.10.10.10",
+           "proto": 6, "sport": 1, "dport": 80, "ttl": 1, "len": 1, "seq": 0, "data": "00"}
+    with pytest.raises(IngestError):
+        parse_line(json.dumps(obj | change))

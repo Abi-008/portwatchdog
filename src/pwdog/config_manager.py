@@ -69,6 +69,20 @@ FRAGMENT_LIMITS: dict[str, tuple[int, int, int]] = {
     "max_sources": (16384, 64, 1_048_576),
 }
 
+# detection.app (Phase 4, ADR-0015); port lists are validated separately
+APP_LIMITS: dict[str, tuple[int, int, int]] = {
+    "path_sweep_threshold": (40, 5, 100_000),
+    "path_sweep_window": (60, 1, 3600),
+    "recon_path_threshold": (3, 1, 1000),
+    "cooldown_seconds": (300, 1, 86400),
+    "max_sources": (16384, 64, 1_048_576),
+}
+APP_PORT_LISTS: dict[str, tuple[int, ...]] = {
+    "dns_ports": (53,),
+    "http_ports": (80, 8080),
+}
+MAX_APP_PORTS = 16
+
 
 class ConfigError(Exception):
     """The configuration is invalid. `problems` lists every issue found."""
@@ -116,10 +130,23 @@ class FragmentConfig:
 
 
 @dataclass(frozen=True)
+class AppConfig:
+    enabled: bool = True
+    dns_ports: tuple[int, ...] = (53,)
+    http_ports: tuple[int, ...] = (80, 8080)
+    path_sweep_threshold: int = 40
+    path_sweep_window: int = 60
+    recon_path_threshold: int = 3
+    cooldown_seconds: int = 300
+    max_sources: int = 16384
+
+
+@dataclass(frozen=True)
 class DetectionConfig:
     signature: SignatureConfig = SignatureConfig()
     slow_scan: SlowScanConfig = SlowScanConfig()
     fragment: FragmentConfig = FragmentConfig()
+    app: AppConfig = AppConfig()
 
 
 @dataclass(frozen=True)
@@ -257,6 +284,7 @@ _SECTIONS: dict[str, tuple[type, dict[str, tuple[int, int, int]]]] = {
     "signature": (SignatureConfig, SIGNATURE_LIMITS),
     "slow_scan": (SlowScanConfig, SLOW_SCAN_LIMITS),
     "fragment": (FragmentConfig, FRAGMENT_LIMITS),
+    "app": (AppConfig, APP_LIMITS),
 }
 
 
@@ -283,7 +311,8 @@ def _parse_section(
         problems.append(f"'{where}' must be an object")
         return None
     before = len(problems)
-    for key in sorted(set(sec) - set(limits) - {"enabled"}):
+    lists = APP_PORT_LISTS if name == "app" else {}
+    for key in sorted(set(sec) - set(limits) - set(lists) - {"enabled"}):
         problems.append(f"unknown key '{where}.{key}'")
     enabled = sec.get("enabled", True)
     if not isinstance(enabled, bool):
@@ -297,6 +326,20 @@ def _parse_section(
             problems.append(f"'{where}.{key}' must be between {lo} and {hi}, got {value}")
         else:
             values[key] = value
+    for key, default in lists.items():
+        ports = sec.get(key, list(default))
+        if (
+            not isinstance(ports, list)
+            or len(ports) > MAX_APP_PORTS
+            or not all(_is_int(p) and 1 <= p <= 65535 for p in ports)
+            or len(set(ports)) != len(ports)
+        ):
+            problems.append(
+                f"'{where}.{key}' must be a list of up to {MAX_APP_PORTS} distinct "
+                f"ports 1..65535, got {ports!r}"
+            )
+        else:
+            values[key] = tuple(ports)
     return None if len(problems) != before else values
 
 

@@ -8,6 +8,18 @@
 #define PWDOG_EV_VERIFIED 2  /* kernel TCP: SYN_RECV -> ESTABLISHED (ADR-0009) */
 #define PWDOG_EV_LOCAL    3  /* kernel TCP: SYN_SENT -> ESTABLISHED (we connected out) */
 #define PWDOG_EV_FRAGMENT 4  /* one IP fragment (v4, or v6 Fragment header), Phase 3 */
+#define PWDOG_EV_PAYLOAD  5  /* first bytes of a DNS/HTTP payload, Phase 4  */
+
+/* app_ports map value bits: which transport a watched port is watched on. */
+#define PWDOG_APP_TCP 0x1
+#define PWDOG_APP_UDP 0x2
+
+/* Application payload copied to userspace per event. 512 bytes holds a DNS
+ * query (names are <= 255 bytes) and an HTTP request line plus the usual
+ * headers. Longer requests are cut: the detector works on a prefix. */
+#define PWDOG_PAYLOAD_MAX 512
+/* Data segments reported per TCP flow: requests live at the start. */
+#define PWDOG_PAYLOAD_SEGS 2
 
 #define PWDOG_FRAG_MF   0x1  /* more-fragments bit set                    */
 #define PWDOG_FRAG_DF   0x2  /* don't-fragment bit set                    */
@@ -44,6 +56,34 @@ struct pwdog_event {
 	__u8  data[PWDOG_FRAG_DATA];
 };
 
+/* PWDOG_EV_PAYLOAD. Shares the first 10 bytes' layout (ts_ns, kind) with
+ * pwdog_event so the loader can dispatch on kind before trusting the size. */
+struct pwdog_payload {
+	__u64 ts_ns;
+	__u8  kind;         /* PWDOG_EV_PAYLOAD                              */
+	__u8  family;
+	__u8  proto;        /* 6 TCP, 17 UDP                                  */
+	__u8  ttl;
+	__u16 sport;
+	__u16 dport;
+	__u16 len;          /* payload bytes in the packet (per the IP header)*/
+	__u16 caplen;       /* bytes copied into data[]                      */
+	__u32 seq;          /* TCP sequence number (0 for UDP)              */
+	__u8  saddr[16];
+	__u8  daddr[16];
+	__u8  data[PWDOG_PAYLOAD_MAX];
+};
+
+struct pwdog_flowkey {     /* payload_flows key: one TCP conversation, one direction */
+	__u8  family;
+	__u8  pad;
+	__u16 sport;
+	__u16 dport;
+	__u16 pad2;
+	__u8  saddr[16];
+	__u8  daddr[16];
+};
+
 struct pwdog_addr {        /* blocklist key */
 	__u8  family;
 	__u8  pad[3];
@@ -66,6 +106,7 @@ enum pwdog_stat {
 	STAT_VERIFIED,      /* verified-handshake events                    */
 	STAT_LOCAL,         /* outbound-connection events                   */
 	STAT_IPV6_EXT,      /* IPv6 packets carrying extension headers      */
+	STAT_PAYLOADS,      /* application payload events (Phase 4)          */
 	STAT__MAX,
 };
 

@@ -81,6 +81,22 @@ class FragmentEvent:
 
 
 @dataclass(frozen=True)
+class PayloadEvent:
+    """The first bytes of a DNS or HTTP payload to a watched port (Phase 4)."""
+
+    ts: float
+    src: Addr
+    sport: int
+    dst: Addr
+    dport: int
+    proto: int  # 6 TCP, 17 UDP
+    ttl: int
+    length: int  # payload length in the packet; data may be a prefix
+    seq: int
+    data: bytes
+
+
+@dataclass(frozen=True)
 class ControlEvent:
     """ready / ack / stats / expired / error lines from the loader."""
 
@@ -88,8 +104,24 @@ class ControlEvent:
     data: dict[str, object]
 
 
-Event = PacketEvent | FragmentEvent | VerifiedEvent | LocalEvent | ControlEvent
+Event = PacketEvent | FragmentEvent | PayloadEvent | VerifiedEvent | LocalEvent | ControlEvent
 FRAG_DATA_MAX = 24
+PAYLOAD_MAX = 512
+_HEX = frozenset("0123456789abcdef")
+
+
+def _hex(obj: dict[str, object], key: str, max_bytes: int) -> bytes:
+    raw = obj.get(key)
+    if (
+        not isinstance(raw, str)
+        or len(raw) > 2 * max_bytes
+        or len(raw) % 2
+        or not _HEX.issuperset(raw)
+    ):
+        raise IngestError(f"field {key!r} is not lowercase hex of <= {max_bytes} bytes")
+    return bytes.fromhex(raw)
+
+
 CONTROL_KINDS = {"ready", "ack", "stats", "expired", "error"}
 
 
@@ -140,14 +172,7 @@ def parse_line(line: str) -> Event:
             ip_len=_uint(obj, "ip_len", 16),
         )
     if kind == "fragment":
-        raw = obj.get("data")
-        if (
-            not isinstance(raw, str)
-            or len(raw) > 2 * FRAG_DATA_MAX
-            or len(raw) % 2
-            or any(c not in "0123456789abcdef" for c in raw)
-        ):
-            raise IngestError(f"field 'data' is not lowercase hex of <= 24 bytes: {raw!r}")
+        data = _hex(obj, "data", FRAG_DATA_MAX)
         mf = _uint(obj, "mf", 1)
         return FragmentEvent(
             ts=_uint(obj, "ts_ns", 64) / 1e9,
@@ -159,7 +184,23 @@ def parse_line(line: str) -> Event:
             more=bool(mf),
             proto=_uint(obj, "proto", 8),
             ttl=_uint(obj, "ttl", 8),
-            data=bytes.fromhex(raw),
+            data=data,
+        )
+    if kind == "payload":
+        proto = _uint(obj, "proto", 8)
+        if proto not in (6, 17):
+            raise IngestError(f"payload proto {proto} is not TCP or UDP")
+        return PayloadEvent(
+            ts=_uint(obj, "ts_ns", 64) / 1e9,
+            src=_addr(obj, "src"),
+            sport=_uint(obj, "sport", 16),
+            dst=_addr(obj, "dst"),
+            dport=_uint(obj, "dport", 16),
+            proto=proto,
+            ttl=_uint(obj, "ttl", 8),
+            length=_uint(obj, "len", 16),
+            seq=_uint(obj, "seq", 32),
+            data=_hex(obj, "data", PAYLOAD_MAX),
         )
     if kind == "verified":
         return VerifiedEvent(
@@ -185,13 +226,26 @@ def parse_line(line: str) -> Event:
 class Loader:
     """A running pwdog-loader child process."""
 
-    def __init__(self, loader: Path | str, iface: str, ready_timeout: float = 10.0) -> None:
+    def __init__(
+        self,
+        loader: Path | str,
+        iface: str,
+        ready_timeout: float = 10.0,
+        tcp_ports: tuple[int, ...] = (),
+        udp_ports: tuple[int, ...] = (),
+    ) -> None:
         path = Path(loader)
         if not path.is_file():
             raise IngestError(f"loader not found: {path} (run: make bpf && make caps)")
+        argv = [str(path), "--iface", iface]
+        for flag, ports in (("--tcp-ports", tcp_ports), ("--udp-ports", udp_ports)):
+            if ports:
+                if not all(isinstance(p, int) and 1 <= p <= 65535 for p in ports):
+                    raise ValueError(f"bad {flag}: {ports!r}")
+                argv += [flag, ",".join(str(p) for p in ports)]
         # argv list, no shell: the interface name can't inject anything.
         self.proc = subprocess.Popen(  # noqa: S603 - fixed argv, no shell
-            [str(path), "--iface", iface],
+            argv,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
