@@ -7,6 +7,7 @@
  *                   2. source in the blocklist and not expired?  -> XDP_DROP
  *                   3. IP fragment? -> report the piece (Phase 3, ADR-0014)
  *                   4. TCP? -> push a compact event to the ring buffer
+ *                   5. DNS/HTTP to a watched port? -> its first bytes (Phase 4, ADR-0015)
  *                 Everything else -> XDP_PASS. This program never decides to
  *                 block; it only enforces what userspace put in the blocklist.
  *
@@ -36,6 +37,7 @@
 #define IP_DF        0x4000
 #define IP_OFFMASK   0x1FFF
 #define PROTO_TCP    6
+#define PROTO_UDP    17
 #define NH_HOP       0    /* IPv6 hop-by-hop options   */
 #define NH_ROUTING   43   /* IPv6 routing header       */
 #define NH_FRAGMENT  44   /* IPv6 fragment header      */
@@ -67,6 +69,25 @@ struct {
 	__type(key, struct pwdog_addr);
 	__type(value, struct pwdog_block);
 } blocklist SEC(".maps");
+
+/* Ports whose payload userspace wants (Phase 4): index = port, value =
+ * PWDOG_APP_* bits. Filled by the loader from its command line before
+ * attach; everything else never leaves the kernel. */
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 65536);
+	__type(key, __u32);
+	__type(value, __u8);
+} app_ports SEC(".maps");
+
+/* Data segments already reported per TCP flow. LRU: an attacker opening
+ * many flows only recycles entries, never grows the map. */
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 65536);
+	__type(key, struct pwdog_flowkey);
+	__type(value, __u8);
+} payload_flows SEC(".maps");
 
 /* Counters, one slot per CPU so increments never contend. */
 struct {
@@ -143,6 +164,52 @@ static __always_inline void report_fragment(struct xdp_md *ctx, struct pwdog_add
 	bpf_ringbuf_submit(ev, 0);
 }
 
+static __always_inline int app_watched(__u16 port, __u8 bit)
+{
+	__u32 k = port;
+	__u8 *v = bpf_map_lookup_elem(&app_ports, &k);
+	return v && (*v & bit);
+}
+
+/* Report the first PWDOG_PAYLOAD_MAX bytes of an application payload.
+ * `payload` points at the first byte after the transport header; `plen`
+ * is the payload length per the IP header (frame padding excluded). */
+static __always_inline void report_payload(struct xdp_md *ctx, struct pwdog_addr *src,
+					   const __u8 *daddr, __u8 ttl, __u8 proto,
+					   __u16 sport, __u16 dport, __u32 seq,
+					   __u8 *payload, __u32 plen)
+{
+	void *data_end = (void *)(long)ctx->data_end;
+	struct pwdog_payload *ev;
+	__u32 i;
+
+	ev = bpf_ringbuf_reserve(&events, sizeof(*ev), 0);
+	if (!ev) {
+		bump(STAT_RB_FULL);
+		return;
+	}
+	ev->ts_ns = bpf_ktime_get_ns();
+	ev->kind = PWDOG_EV_PAYLOAD;
+	ev->family = src->family;
+	ev->proto = proto;
+	ev->ttl = ttl;
+	ev->sport = sport;
+	ev->dport = dport;
+	ev->len = plen > 0xffff ? 0xffff : plen;
+	ev->seq = seq;
+	__builtin_memcpy(ev->saddr, src->addr, 16);
+	__builtin_memcpy(ev->daddr, daddr, 16);
+	/* Bounded loop, one bounds check per byte: provably inside the packet. */
+	for (i = 0; i < PWDOG_PAYLOAD_MAX; i++) {
+		if (i >= plen || (void *)(payload + i + 1) > data_end)
+			break;
+		ev->data[i] = payload[i];
+	}
+	ev->caplen = i;
+	bpf_ringbuf_submit(ev, 0);
+	bump(STAT_PAYLOADS);
+}
+
 SEC("xdp")
 int pwdog_xdp(struct xdp_md *ctx)
 {
@@ -153,7 +220,8 @@ int pwdog_xdp(struct xdp_md *ctx)
 	struct tcphdr *tcp;
 	__u8 daddr[16] = {};
 	__u16 frag = 0, ip_id = 0, ip_len = 0;
-	__u32 l4_len;      /* TCP header + data, per the IP header */
+	__u32 l4_len;      /* transport header + data, per the IP header */
+	__u8 l4proto;
 	__u8 ttl;
 	__u16 proto;
 	void *l4;
@@ -221,10 +289,7 @@ int pwdog_xdp(struct xdp_md *ctx)
 					cursor + ihl);
 			return XDP_PASS;
 		}
-		if (ip->protocol != PROTO_TCP) {
-			bump(STAT_NON_TCP);
-			return XDP_PASS;
-		}
+		l4proto = ip->protocol;
 		l4 = cursor + ihl;
 		l4_len = ip_len - ihl;
 	} else if (proto == bpf_htons(ETH_P_IPV6)) {
@@ -253,7 +318,7 @@ int pwdog_xdp(struct xdp_md *ctx)
 		__u32 ext = 0;
 		int i;
 		for (i = 0; i < 6; i++) {
-			if (nh == PROTO_TCP)
+			if (nh == PROTO_TCP || nh == PROTO_UDP)
 				break;
 			if (nh == NH_FRAGMENT) {
 				struct frag_hdr *fh = p;
@@ -292,7 +357,7 @@ int pwdog_xdp(struct xdp_md *ctx)
 		}
 		if (ext)
 			bump(STAT_IPV6_EXT);
-		if (nh != PROTO_TCP) {
+		if (nh != PROTO_TCP && nh != PROTO_UDP) {
 			if (i == 6)
 				bump(STAT_MALFORMED);   /* chain longer than we walk */
 			else
@@ -301,10 +366,31 @@ int pwdog_xdp(struct xdp_md *ctx)
 		}
 		if (ext)
 			frag |= PWDOG_FRAG_EXT;
+		l4proto = nh;
 		l4 = p;
 		l4_len = ip_len - ext;
 	} else {
 		return XDP_PASS;   /* ARP etc.: not ours */
+	}
+
+	if (l4proto == PROTO_UDP) {
+		/* UDP: only watched ports (DNS) matter, and only their payload. */
+		struct udphdr *udp = l4;
+		if ((void *)(udp + 1) > data_end || l4_len < sizeof(*udp)) {
+			bump(STAT_MALFORMED);
+			return XDP_PASS;
+		}
+		__u16 ud = bpf_ntohs(udp->dest);
+		if (app_watched(ud, PWDOG_APP_UDP) && l4_len > sizeof(*udp))
+			report_payload(ctx, &src, daddr, ttl, PROTO_UDP, bpf_ntohs(udp->source),
+				       ud, 0, (__u8 *)(udp + 1), l4_len - sizeof(*udp));
+		else
+			bump(STAT_NON_TCP);
+		return XDP_PASS;
+	}
+	if (l4proto != PROTO_TCP) {
+		bump(STAT_NON_TCP);
+		return XDP_PASS;
 	}
 
 	tcp = l4;
@@ -343,6 +429,32 @@ int pwdog_xdp(struct xdp_md *ctx)
 	__builtin_memcpy(ev->daddr, daddr, 16);
 	bpf_ringbuf_submit(ev, 0);
 	bump(STAT_TCP_EVENTS);
+
+	/* Phase 4: the first data segments of flows to watched ports (HTTP,
+	 * DNS over TCP). Counted per flow in an LRU map, so a long download
+	 * costs two events, not thousands. */
+	__u32 hlen = (__u32)tcp->doff * 4;
+	__u16 tdport = bpf_ntohs(tcp->dest);
+	if (l4_len > hlen && app_watched(tdport, PWDOG_APP_TCP)) {
+		struct pwdog_flowkey fk = {};
+		__u8 one = 1, *seen;
+		fk.family = src.family;
+		fk.sport = tcp->source;
+		fk.dport = tcp->dest;
+		__builtin_memcpy(fk.saddr, src.addr, 16);
+		__builtin_memcpy(fk.daddr, daddr, 16);
+		seen = bpf_map_lookup_elem(&payload_flows, &fk);
+		if (seen && *seen >= PWDOG_PAYLOAD_SEGS)
+			return XDP_PASS;
+		if (seen)
+			*seen += 1;
+		else
+			bpf_map_update_elem(&payload_flows, &fk, &one, BPF_ANY);
+		if (hlen > 60)
+			return XDP_PASS;
+		report_payload(ctx, &src, daddr, ttl, PROTO_TCP, bpf_ntohs(tcp->source),
+			       tdport, bpf_ntohl(tcp->seq), (__u8 *)tcp + hlen, l4_len - hlen);
+	}
 	return XDP_PASS;
 }
 

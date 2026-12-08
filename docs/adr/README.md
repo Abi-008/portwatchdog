@@ -20,3 +20,4 @@ Records are never edited after acceptance; a later ADR supersedes them.
 | [0012](0012-signature-detection-policy.md) | Classify first packets of remote-started flows; alert per source and probe type; egress via tracepoint | One alert per scan, no false scans from our own connections |
 | [0013](0013-slow-scan-detection.md) | Slow scans via a second, cheap hour-long ledger; alert only if the fast detector never fired | Catches nmap -T1/-T0 without widening the fast window |
 | [0014](0014-fragment-evasion.md) | XDP reports every fragment; userspace flags tiny/overlapping pieces and rebuilds the hidden TCP header | Sees nmap -f and overlap evasions the kernel's reassembly would hide |
+| [0015](0015-application-layer-recon.md) | XDP hands up ≤512 bytes of the first 2 segments to watched ports; strict DNS/HTTP parsers in userspace | DNS zone-transfer/ANY/version probes and HTTP scanner tools, paths and sweeps, without turning the ring buffer into a capture |

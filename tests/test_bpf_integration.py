@@ -33,11 +33,19 @@ from pwdog.ingest import (
     Loader,
     LocalEvent,
     PacketEvent,
+    PayloadEvent,
     VerifiedEvent,
 )
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bpf_send import ipv4_fragment, ipv6_packet, tcp_header  # noqa: E402
+from bpf_send import (  # noqa: E402
+    ipv4_fragment,
+    ipv4_packet,
+    ipv6_packet,
+    tcp_header,
+    tcp_segment,
+    udp_datagram,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 LOADER = ROOT / "build" / "bpf" / "pwdog-loader"
@@ -369,3 +377,83 @@ def test_sensor_sees_through_fragment_evasion_end_to_end(
     assert tiny[0]["sample_ports"] == [2000]
     syn = [a for a in alerts if a["type"] == "syn_scan"]
     assert len(syn) == 1 and syn[0]["via_fragments"] is True and syn[0]["distinct_ports"] == 10
+
+
+# ------------------------------------------------------------- Phase 4 payloads
+
+
+@pytest.fixture
+def app_loader(lab: dict[str, str]) -> Iterator[Loader]:
+    with Loader(lab["loader"], "vs0", tcp_ports=(53, 80), udp_ports=(53,)) as ld:
+        yield ld
+
+
+def payloads(events: list[Event]) -> list[PayloadEvent]:
+    return [e for e in events if isinstance(e, PayloadEvent) and e.src == ATTACKER]
+
+
+AXFR = bytes.fromhex("123400000001000000000000036c6162056c6f63616c0000fc0001")
+
+
+def test_udp_payload_only_for_watched_ports(lab: dict[str, str], app_loader: Loader) -> None:
+    send_frames(lab, ipv4_packet(ATTACKER_IP, SENSOR_IP, 17, udp_datagram(5000, 53, AXFR)),
+                ipv4_packet(ATTACKER_IP, SENSOR_IP, 17, udp_datagram(5000, 54, AXFR)))
+    got = payloads(collect(app_loader))
+    assert [(p.proto, p.dport, p.data) for p in got] == [(17, 53, AXFR)]
+
+
+def test_tcp_payload_first_two_segments_per_flow(lab: dict[str, str], app_loader: Loader) -> None:
+    segs = [tcp_segment(41000, 80, f"GET /{i} HTTP/1.1\r\n\r\n".encode(), seq=100 * i)
+            for i in range(4)]
+    other = tcp_segment(41001, 80, b"GET /other HTTP/1.1\r\n\r\n")
+    send_frames(lab, *(ipv4_packet(ATTACKER_IP, SENSOR_IP, 6, t) for t in segs + [other]))
+    got = payloads(collect(app_loader))
+    assert [p.data.split(b" ")[1] for p in got] == [b"/0", b"/1", b"/other"]
+    assert [p.seq for p in got[:2]] == [0, 100]
+
+
+def test_short_payload_excludes_ethernet_padding(lab: dict[str, str], app_loader: Loader) -> None:
+    send_frames(lab, ipv4_packet(ATTACKER_IP, SENSOR_IP, 6, tcp_segment(41002, 80, b"G")))
+    got = payloads(collect(app_loader))
+    assert [(p.data, p.length) for p in got] == [(b"G", 1)]
+
+
+def test_long_payload_is_capped_at_512(lab: dict[str, str], app_loader: Loader) -> None:
+    body = b"GET /" + b"a" * 1200 + b" HTTP/1.1\r\n\r\n"
+    send_frames(lab, ipv4_packet(ATTACKER_IP, SENSOR_IP, 6, tcp_segment(41003, 80, body)))
+    got = payloads(collect(app_loader))
+    assert len(got) == 1 and got[0].data == body[:512] and got[0].length == len(body)
+
+
+def test_loader_rejects_bad_port_lists(lab: dict[str, str]) -> None:
+    for bad in ("0", "53,", "70000", "a", ",".join(["1"] * 33)):
+        r = subprocess.run([lab["loader"], "--iface", "vs0", "--tcp-ports", bad],
+                           capture_output=True, text=True, timeout=10, check=False)
+        assert r.returncode == 2 and "usage" in r.stderr, bad
+
+
+def test_sensor_raises_dns_and_http_recon_end_to_end(lab: dict[str, str], tmp_path: Path) -> None:
+    """Runs inside the sensor namespace so 10.199.0.10 is a local address."""
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"version": 1, "interface": "vs0"}))
+    cfg.chmod(0o644)
+    sensor = subprocess.Popen(
+        ["ip", "netns", "exec", NS_S, sys.executable, "-m", "pwdog.sensor", "--config",
+         str(cfg), "--loader", str(LOADER), "--alerts-only"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        time.sleep(1.5)
+        nikto = (b"GET /.git/HEAD HTTP/1.1\r\nHost: x\r\n"
+                 b"User-Agent: Mozilla/5.00 (Nikto/2.5.0) (Evasions:None)\r\n\r\n")
+        send_frames(lab, ipv4_packet(ATTACKER_IP, SENSOR_IP, 17, udp_datagram(5000, 53, AXFR)),
+                    ipv4_packet(ATTACKER_IP, SENSOR_IP, 6, tcp_segment(42000, 8080, nikto)))
+        time.sleep(1.0)
+    finally:
+        sensor.terminate()
+        out, err = sensor.communicate(timeout=10)
+    alerts = [r for r in (json.loads(x) for x in out.splitlines() if x.startswith("{"))
+              if r.get("event") == "alert"]
+    assert [a["type"] for a in alerts] == ["dns_zone_transfer", "http_scanner_ua"], out + err
+    assert alerts[0]["query"] == "lab.local AXFR"
+    assert alerts[1]["samples"] == ["nikto"] and alerts[1]["path"] == "/.git/HEAD"

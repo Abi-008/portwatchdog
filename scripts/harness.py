@@ -36,6 +36,7 @@ LAB_NET = ipaddress.ip_network("10.10.10.0/24")
 SKEW = 2.0  # seconds of clock difference tolerated between the VMs
 GAP = 3.0  # quiet seconds between scenarios
 BENIGN_PORT = 8080
+DNS_PORT = 8053  # scripts/dns_listener.py on the target
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,29 @@ SCENARIOS = (
     Scenario("invalid", ("invalid_flags",),
              ("hping3", "-c", "1", "-S", "-F", "-p", "80", "{target}"),
              "one SYN+FIN packet: a flag combination no TCP stack sends"),
+    # Phase 4: application-layer recon. DNS goes to the lab listener on 8053
+    # (scripts/dns_listener.py, run on the target): AXFR and ANY travel over
+    # TCP, so a handshake must complete before the query is sent.
+    Scenario("dns_axfr", ("dns_zone_transfer",),
+             ("dig", "-p", str(DNS_PORT), "+tries=1", "+time=2", "AXFR", "lab.local", "@{target}"),
+             "DNS zone transfer attempt (AXFR)"),
+    Scenario("dns_any", ("dns_any_query",),
+             ("dig", "-p", str(DNS_PORT), "+tries=1", "+time=2", "ANY", "lab.local", "@{target}"),
+             "DNS ANY query"),
+    Scenario("dns_version", ("dns_version_probe",),
+             ("dig", "-p", str(DNS_PORT), "+tries=1", "+time=2", "CH", "TXT", "version.bind",
+              "@{target}"),
+             "DNS server fingerprint (CHAOS TXT version.bind)"),
+    Scenario("dirb", ("http_path_sweep", "http_recon_path"),
+             ("dirb", f"http://{{target}}:{BENIGN_PORT}/", "/usr/share/dirb/wordlists/small.txt",
+              "-S", "-r"),
+             "dirb: 959-word directory brute force, browser-like User-Agent"),
+    Scenario("nikto", ("http_path_sweep", "http_recon_path", "http_scanner_ua"),
+             ("nikto", "-h", f"http://{{target}}:{BENIGN_PORT}", "-maxtime", "30s",
+              "-nointeractive"),
+             "web vulnerability scanner (Nikto), 30 seconds"),
+    Scenario("spoof", ("http_spoof_header",), (),
+             "one request claiming X-Forwarded-For: 127.0.0.1"),
     Scenario("benign", (), (), f"20 normal connections to port {BENIGN_PORT}: must NOT alert"),
 )
 
@@ -95,19 +119,33 @@ def benign(target: str) -> None:
         time.sleep(0.1)
 
 
+def spoof(target: str) -> None:
+    """One ordinary request that claims to come from the server itself."""
+    try:
+        with socket.create_connection((target, BENIGN_PORT), timeout=2) as s:
+            s.sendall(b"GET / HTTP/1.1\r\nHost: " + target.encode() +
+                      b"\r\nX-Forwarded-For: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            s.recv(256)
+    except OSError as exc:
+        print(f"  spoof request failed: {exc}", file=sys.stderr)
+
+
+BUILTIN = {"benign": benign, "spoof": spoof}
+
+
 def run(target: str, out: Path, only: set[str] | None = None) -> int:
     ip = ipaddress.ip_address(target)
     if ip not in LAB_NET:
         print(f"refusing: {ip} is outside the lab network {LAB_NET}", file=sys.stderr)
         return 2
-    for tool in ("nmap", "hping3"):
+    chosen = [sc for sc in SCENARIOS if not only or sc.name in only]
+    for tool in sorted({sc.argv[0] for sc in chosen if sc.argv}):
         if not shutil.which(tool):
-            print(f"missing {tool}: sudo apt install -y {tool}", file=sys.stderr)
+            pkg = {"dig": "dnsutils"}.get(tool, tool)
+            print(f"missing {tool}: sudo apt install -y {pkg}", file=sys.stderr)
             return 2
     results = []
-    for sc in SCENARIOS:
-        if only and sc.name not in only:
-            continue
+    for sc in chosen:
         print(f"[{sc.name}] {sc.what}", flush=True)
         start = time.time()
         if sc.argv:
@@ -116,7 +154,7 @@ def run(target: str, out: Path, only: set[str] | None = None) -> int:
             # argv list, no shell; output kept quiet, exit code recorded
             rc = subprocess.run(argv, capture_output=True, text=True, check=False).returncode  # noqa: S603
         else:
-            benign(str(ip))
+            BUILTIN[sc.name](str(ip))
             rc = 0
         end = time.time()
         results.append({"name": sc.name, "expect": list(sc.expect), "start": start,

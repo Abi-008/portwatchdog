@@ -7,7 +7,7 @@
  *   2. Drop EVERY capability and set no_new_privs. From here on it only uses
  *      file descriptors it already holds, which need no privilege (kernel 6.5+).
  *   3. Loop: ring-buffer events -> JSON lines on stdout
- *            (packet, fragment, verified, local_established);
+ *            (packet, fragment, payload, verified, local_established);
  *            commands on stdin   -> blocklist map updates.
  *
  * XDP is attached through a BPF link, which the kernel removes when the last
@@ -90,11 +90,37 @@ static int addr_to_str(__u8 family, const __u8 *addr, char *out, size_t len)
 	return inet_ntop(family == 4 ? AF_INET : AF_INET6, addr, out, len) ? 0 : -1;
 }
 
+static void handle_payload(const struct pwdog_payload *ev)
+{
+	char src[INET6_ADDRSTRLEN], dst[INET6_ADDRSTRLEN];
+	/* Attacker bytes again: hex only, never raw, so the JSON framing holds. */
+	static char hex[2 * PWDOG_PAYLOAD_MAX + 1];
+
+	if ((ev->family != 4 && ev->family != 6) || ev->caplen > PWDOG_PAYLOAD_MAX ||
+	    addr_to_str(ev->family, ev->saddr, src, sizeof(src)) ||
+	    addr_to_str(ev->family, ev->daddr, dst, sizeof(dst)))
+		return;
+	for (unsigned i = 0; i < ev->caplen; i++)
+		snprintf(hex + 2 * i, 3, "%02x", ev->data[i]);
+	hex[2 * ev->caplen] = '\0';
+	printf("{\"kind\":\"payload\",\"ts_ns\":%llu,\"src\":\"%s\",\"dst\":\"%s\","
+	       "\"proto\":%u,\"sport\":%u,\"dport\":%u,\"ttl\":%u,\"len\":%u,\"seq\":%u,"
+	       "\"data\":\"%s\"}\n",
+	       (unsigned long long)ev->ts_ns, src, dst, ev->proto, ev->sport, ev->dport,
+	       ev->ttl, ev->len, ev->seq, hex);
+}
+
 static int handle_event(void *ctx, void *data, size_t size)
 {
 	(void)ctx;
 	const struct pwdog_event *ev = data;
 	char src[INET6_ADDRSTRLEN], dst[INET6_ADDRSTRLEN];
+
+	if (size >= sizeof(struct pwdog_payload) &&
+	    ((const struct pwdog_payload *)data)->kind == PWDOG_EV_PAYLOAD) {
+		handle_payload(data);
+		return 0;
+	}
 
 	if (size < sizeof(*ev) || (ev->family != 4 && ev->family != 6))
 		return 0;
@@ -159,7 +185,7 @@ static void print_stats(struct pwdog_bpf *skel)
 {
 	static const char *names[STAT__MAX] = {
 		"packets", "tcp_events", "ringbuf_full", "block_drops",
-		"malformed", "fragments", "non_tcp", "verified", "local", "ipv6_ext",
+		"malformed", "fragments", "non_tcp", "verified", "local", "ipv6_ext", "payloads",
 	};
 	int ncpu = libbpf_num_possible_cpus();
 	if (ncpu <= 0 || ncpu > 4096)
@@ -276,12 +302,36 @@ static int libbpf_quiet(enum libbpf_print_level level, const char *fmt, va_list 
 
 static void usage(void)
 {
-	fprintf(stderr, "usage: pwdog-loader --iface <name>\n");
+	fprintf(stderr, "usage: pwdog-loader --iface <name> [--tcp-ports P,P..] [--udp-ports P,P..]\n");
+}
+
+/* Parse "53,80,8080" into ports[]; at most 32 ports, each 1..65535. */
+static int parse_ports(const char *s, __u16 *ports, int *n)
+{
+	char buf[256];
+	size_t n_s = strlen(s);
+	/* strtok_r would skip empty fields; reject them instead of guessing. */
+	if (n_s == 0 || n_s >= sizeof(buf) || s[0] == ',' || s[n_s - 1] == ',' || strstr(s, ",,"))
+		return -1;
+	strcpy(buf, s);
+	*n = 0;
+	for (char *save = NULL, *tok = strtok_r(buf, ",", &save); tok;
+	     tok = strtok_r(NULL, ",", &save)) {
+		char *end;
+		errno = 0;
+		unsigned long v = strtoul(tok, &end, 10);
+		if (errno || *end || end == tok || v < 1 || v > 65535 || *n >= 32)
+			return -1;
+		ports[(*n)++] = (__u16)v;
+	}
+	return 0;
 }
 
 int main(int argc, char **argv)
 {
 	const char *iface = NULL;
+	__u16 tcp_ports[32], udp_ports[32];
+	int n_tcp = 0, n_udp = 0;
 	struct pwdog_bpf *skel = NULL;
 	struct ring_buffer *rb = NULL;
 	struct bpf_link *xdp_link = NULL;
@@ -292,6 +342,12 @@ int main(int argc, char **argv)
 	for (int i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--iface") == 0 && i + 1 < argc)
 			iface = argv[++i];
+		else if (strcmp(argv[i], "--tcp-ports") == 0 && i + 1 < argc &&
+			 parse_ports(argv[i + 1], tcp_ports, &n_tcp) == 0)
+			i++;
+		else if (strcmp(argv[i], "--udp-ports") == 0 && i + 1 < argc &&
+			 parse_ports(argv[i + 1], udp_ports, &n_udp) == 0)
+			i++;
 		else {
 			usage();
 			return 2;
@@ -330,6 +386,17 @@ int main(int argc, char **argv)
 		fprintf(stderr, "pwdog-loader: load failed: %s (need CAP_BPF, CAP_PERFMON)\n",
 			strerror(errno));
 		goto out;
+	}
+	/* Watched application ports, set before the program sees a packet. */
+	for (int i = 0; i < n_tcp + n_udp; i++) {
+		__u32 k = i < n_tcp ? tcp_ports[i] : udp_ports[i - n_tcp];
+		__u8 v = 0;
+		bpf_map_lookup_elem(bpf_map__fd(skel->maps.app_ports), &k, &v);
+		v |= i < n_tcp ? PWDOG_APP_TCP : PWDOG_APP_UDP;
+		if (bpf_map_update_elem(bpf_map__fd(skel->maps.app_ports), &k, &v, BPF_ANY)) {
+			fprintf(stderr, "pwdog-loader: app_ports: %s\n", strerror(errno));
+			goto out;
+		}
 	}
 	xdp_link = bpf_program__attach_xdp(skel->progs.pwdog_xdp, (int)ifindex);
 	if (!xdp_link) {

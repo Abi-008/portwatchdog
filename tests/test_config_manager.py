@@ -153,6 +153,7 @@ def test_detection_defaults_and_overrides() -> None:
     assert cfg.detection.slow_scan.port_threshold == 8
     assert cfg.detection.slow_scan.window_seconds == 3600
     assert cfg.detection.fragment.timeout_seconds == 30
+    assert cfg.detection.app.dns_ports == (53,) and cfg.detection.app.http_ports == (80, 8080)
 
 
 @pytest.mark.parametrize(
@@ -166,6 +167,10 @@ def test_detection_defaults_and_overrides() -> None:
         ({"fragment": {"timeout_seconds": 0}}, "detection.fragment.timeout_seconds"),
         ({"fragment": {"enabled": 1}}, "detection.fragment.enabled"),
         ({"slow_scan": []}, "'detection.slow_scan' must be an object"),
+        ({"app": {"http_ports": [80, 80]}}, "detection.app.http_ports"),
+        ({"app": {"dns_ports": [0]}}, "detection.app.dns_ports"),
+        ({"app": {"dns_ports": "53"}}, "detection.app.dns_ports"),
+        ({"app": {"http_ports": list(range(1, 20))}}, "detection.app.http_ports"),
         ([], "must be an object"),
     ],
 )

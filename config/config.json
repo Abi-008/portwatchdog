@@ -34,6 +34,22 @@
       "max_datagrams": 8192,
       "cooldown_seconds": 300,
       "max_sources": 16384
+    },
+    "app": {
+      "enabled": true,
+      "dns_ports": [
+        53,
+        8053
+      ],
+      "http_ports": [
+        80,
+        8080
+      ],
+      "path_sweep_threshold": 40,
+      "path_sweep_window": 60,
+      "recon_path_threshold": 3,
+      "cooldown_seconds": 300,
+      "max_sources": 16384
     }
   },
   "log_level": "INFO"

@@ -2,7 +2,8 @@
 
 Pipeline: config -> loader (XDP + tracepoint) -> flow table -> detectors ->
 JSONL on stdout. Detectors: signature (Phase 2), slow scan and fragment
-evasion (Phase 3). Enforcement (gate, Phase 9) plugs in here later.
+evasion (Phase 3), DNS/HTTP application recon (Phase 4). Enforcement
+(gate, Phase 9) plugs in here later.
 This process holds no capabilities; only the loader it starts does, briefly.
 """
 
@@ -21,6 +22,7 @@ import time
 from pathlib import Path
 from types import FrameType
 
+from pwdog.app_detector import AppDetector
 from pwdog.config_manager import DEFAULT_PATH, Config, ConfigError, ConfigManager
 from pwdog.flow_table import ACK, FIN, PSH, RST, SYN, URG, Addr, FlowTable, Packet
 from pwdog.fragment_detector import FragmentDetector
@@ -32,6 +34,7 @@ from pwdog.ingest import (
     Loader,
     LocalEvent,
     PacketEvent,
+    PayloadEvent,
     VerifiedEvent,
 )
 from pwdog.signature_scan_detector import Alert, ProbeType, SignatureScanDetector
@@ -88,6 +91,7 @@ class Detectors:
             cfg.detection.slow_scan, fast_window=cfg.detection.signature.window_seconds
         )
         self.fragment = FragmentDetector(cfg.detection.fragment)
+        self.app = AppDetector(cfg.detection.app)
 
     def probe(self, pkt: Packet, ts: float, ttl: int, window: int) -> list[Alert]:
         """One TCP segment, whether XDP parsed it or the fragment tracker rebuilt it."""
@@ -145,7 +149,15 @@ def run(config_path: Path, loader_path: Path, packets: bool = True) -> int:
     signal.signal(signal.SIGTERM, on_signal)
 
     try:
-        loader = Loader(loader_path, cfg.interface)
+        app = cfg.detection.app
+        loader = Loader(
+            loader_path,
+            cfg.interface,
+            tcp_ports=tuple(sorted(set(app.dns_ports) | set(app.http_ports)))
+            if app.enabled
+            else (),
+            udp_ports=app.dns_ports if app.enabled else (),
+        )
     except IngestError as exc:
         print(f"pwdog: {exc}", file=sys.stderr)
         return 1
@@ -206,6 +218,11 @@ def run(config_path: Path, loader_path: Path, packets: bool = True) -> int:
                                 "ttl": ev.ttl,
                             }
                         )
+                elif isinstance(ev, PayloadEvent):
+                    if ev.dst not in local:
+                        continue  # only requests addressed to this host
+                    for alert in detectors.app.observe(ev):
+                        emit_alert(alert, ev.src)
                 elif isinstance(ev, VerifiedEvent):
                     if ev.dst not in local:  # another interface's socket: not ours to judge
                         continue

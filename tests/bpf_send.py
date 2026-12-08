@@ -50,6 +50,25 @@ def ipv4_fragment(src: str, dst: str, payload: bytes, offset: int, more: bool,
     return b"\x08\x00" + ip + payload
 
 
+def ipv4_packet(src: str, dst: str, proto: int, l4: bytes, ttl: int = 64,
+                ip_id: int = 4343) -> bytes:
+    """Ethertype + an unfragmented IPv4 header + `l4` (UDP or TCP, built by the caller)."""
+    ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(l4), ip_id, 0, ttl, proto, 0,
+                     socket.inet_aton(src), socket.inet_aton(dst))
+    ip = ip[:10] + struct.pack("!H", csum(ip)) + ip[12:]
+    return b"\x08\x00" + ip + l4
+
+
+def udp_datagram(sport: int, dport: int, payload: bytes) -> bytes:
+    """UDP header (checksum 0 = none, legal for IPv4) + payload."""
+    return struct.pack("!HHHH", sport, dport, 8 + len(payload), 0) + payload
+
+
+def tcp_segment(sport: int, dport: int, payload: bytes, seq: int = 1, flags: int = 0x18) -> bytes:
+    """A TCP header (PSH+ACK by default) carrying `payload`."""
+    return struct.pack("!HHIIBBHHH", sport, dport, seq, 1, 5 << 4, flags, 1024, 0, 0) + payload
+
+
 def ipv6_packet(src: str, dst: str, chain: list[tuple[int, bytes]], payload: bytes,
                 last: int = 6, hops: int = 64) -> bytes:
     """IPv6 header + extension headers `chain` [(header type, body)] + payload.
