@@ -419,6 +419,7 @@ kernel update or VM hardware change, and commit the new report.
 | Screen doesn't resize | VMware Tools missing | `sudo apt install -y open-vm-tools-desktop`, reboot |
 | `abi is not in the sudoers file` | Easy Install set Ubuntu up | Recreate the VM with "install the OS later" |
 | `Could not get lock /var/lib/dpkg/lock-frontend` | Background updates | Wait 5–10 minutes, retry |
+| `bash: your: No such file or directory` (or similar) | A `<placeholder>` was typed literally; `<` means "read from a file" to bash | Replace it, brackets included: `make env-report IFACE=ens37` |
 | `command not found` | Not installed, or typo | Check spelling; `sudo apt install -y <name>` |
 | `ping` says `Destination Host Unreachable` | VMs not on the same cable | Both second cards on LAN segment pwdog-lab; check `ip -br addr` |
 | `git push` rejected … fetch first | The other VM pushed first | `git pull`, then `git push` |

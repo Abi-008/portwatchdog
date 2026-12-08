@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,8 @@ name = "pwdog"
 version = "0.1.0"
 description = "eBPF/XDP reconnaissance detector with verification-gated blocking"
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Abinesh G" }]
 # Ubuntu 24.04 ships Python 3.12; nothing older is supported.
 requires-python = ">=3.12"
