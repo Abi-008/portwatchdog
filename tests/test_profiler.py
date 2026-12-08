@@ -100,9 +100,22 @@ def test_reputation_decays_back_down() -> None:
     p = make(half_life_hours=1, medium_score=30, high_score=70)
     for kind in ("syn_scan", "fin_scan", "xmas_scan"):
         p.observe(alert(kind), T0)  # 90: high
-    assert p.decay(T0 + 0.5 * HOUR)[0]["to"] == "medium"  # 63.6
-    assert p.decay(T0 + 0.6 * HOUR) == []  # still medium: no repeat event
+    assert p.decay(T0 + 0.5 * HOUR) == []  # 63.6: under 70 but inside the band (63)
+    down = p.decay(T0 + 0.6 * HOUR)  # 59.4
+    assert down[0]["to"] == "medium" and down[0]["wall"] == round(T0 + 0.6 * HOUR, 3)
+    assert p.decay(T0 + 0.7 * HOUR) == []  # still medium: no repeat event
     assert p.decay(T0 + 2 * HOUR)[0]["to"] == "low"  # 22.5
+
+
+def test_score_on_a_threshold_does_not_flap() -> None:
+    """Lab, Phase 6: a first slow_scan scores exactly 30 = medium_score. Decay
+    took it to 29.9997 a second later and the sensor demoted the source to low."""
+    p = make(medium_score=30, high_score=70)
+    prof, ev = p.observe(alert("slow_scan"), T0)
+    assert prof is not None and prof.score == 30.0 and ev[0]["to"] == "medium"
+    assert p.decay(T0 + 10) == []  # 29.998: still medium
+    assert p.decay(T0 + 3 * HOUR) == []  # 27.5: inside the band
+    assert p.decay(T0 + 4 * HOUR)[0]["to"] == "low"  # 26.7: below 27
 
 
 def test_disabled_profiler_does_nothing() -> None:

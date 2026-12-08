@@ -73,6 +73,12 @@ MAX_PORTS = 1024  # distinct target ports remembered per profile
 MAX_SAMPLES = 32  # TTL / window values remembered per profile
 MAX_VERIFIED_PENDING = 4096
 LEVELS = ("low", "medium", "high")
+# Hysteresis: a reputation is lowered only once the score has decayed this
+# fraction below the threshold that raised it (medium 30 -> demote under 27,
+# high 70 -> under 63). Without it a score that lands exactly on a threshold
+# (a first slow_scan scores 15 x 2 = 30) is demoted within a second by decay
+# and re-raised by the next alert: flapping, one reputation event each way.
+DEMOTE_MARGIN = 0.1
 INITIAL_TTLS = (32, 64, 128, 255)
 OS_BY_TTL = {
     32: "older Windows or embedded device",
@@ -477,14 +483,24 @@ class Profiler:
             prof.identity, prof.verified_at = "verified", wall
             self.dirty = True
 
+    def _threshold(self, level: str) -> float:
+        return {"low": 0.0, "medium": self.cfg.medium_score, "high": self.cfg.high_score}[level]
+
     def decay(self, now: float) -> list[dict[str, Any]]:
-        """Lower reputations whose score has decayed below their level."""
+        """Lower reputations whose score has decayed clearly below their level.
+
+        `now` is wall-clock time; it is stamped on each event, like the
+        alert-driven ones, so every reputation change in the log has a time.
+        """
         events = []
         for prof in self.profiles.values():
             score = prof.score_at_time(now, self.half_life)
+            if score >= self._threshold(prof.reputation) * (1 - DEMOTE_MARGIN):
+                continue  # inside the hysteresis band: keep the level
             level = self.level(score)
             if LEVELS.index(level) < LEVELS.index(prof.reputation):
-                events.append(self._change(prof, level, score, "no new alerts: score decayed"))
+                change = self._change(prof, level, score, "no new alerts: score decayed")
+                events.append(change | {"wall": round(now, 3)})
                 self.dirty = True
         return events
 

@@ -30,7 +30,10 @@ IP and called ipinfo.io for each new address. Three problems:
   halves every `half_life_hours` (24): `score(now) = score(t0) * 0.5 ** ((now
   - t0) / half_life)`. Reputation: low < 30 <= medium < 70 <= high. Each level
   change emits a `reputation` event (logged as `reputation_change`, category
-  scan) both upward on an alert and downward as it decays.
+  scan) both upward on an alert and downward as it decays. Downward moves
+  use hysteresis: a level is lowered only when the score is 10% below the
+  threshold that raised it (under 27 for medium, under 63 for high), so a
+  score sitting on a threshold doesn't flap.
 - **Identity is a separate field.** `unverified` until the kernel sees the
   source complete a TCP handshake (ADR-0009), then `verified`. A handshake
   before the first alert is remembered (bounded) and applied on creation.
@@ -75,3 +78,18 @@ IP and called ipinfo.io for each new address. Three problems:
 - JSON rewrite of the whole store costs O(profiles) every save; at 10000
   profiles that is a few MB every 10 s at most, only when something changed.
   A larger deployment would move profiles into SQLite.
+
+## Lab findings (2026-12-09)
+
+1. **Reputation flapped on a threshold.** Kali's first alert, `slow_scan`,
+   scores 15 x 2 (first of its kind) = 30, exactly `medium_score`. On the
+   next save cycle, decay had taken it to 29.9997, and the sensor logged
+   `medium -> low`, "score decayed", with `threat_score` 30.0 (rounded): a
+   demotion nobody could explain from the log. Any score landing on a
+   threshold did the same, then was raised again by the next alert. Fix:
+   the hysteresis band above; test `test_score_on_a_threshold_does_not_flap`.
+   The decay-driven event also had no `wall` timestamp (only alert-driven
+   events got one from the sensor); `decay()` now stamps it.
+2. **GeoIP provenance named only one database.** With both DB-IP Lite files
+   configured, `source` was overwritten by the ASN file, so country and
+   city were credited to "DBIP-ASN-Lite". It now names both.
