@@ -1,12 +1,12 @@
-# Harness results: Phase 4 application-layer detection
+# Harness results: Phase 5 event logger
 
 Run 2026-12-09 from pwdog-attacker (Kali, 10.10.10.20) against pwdog-dev
 (10.10.10.10, `ens160`, native XDP), sensor in `alert_only` mode with the
-default config (`dns_ports` [53, 8053], `http_ports` include 8080). On the
-target: `scripts/dns_listener.py` on 10.10.10.10:8053 (TCP+UDP, no sudo) and
-`python3 -m http.server 8080`. 19 scenarios: Phase 3 first, then Phase 2,
-then Phase 4, then the benign client. Manifest: `run.json`. Scored with
-`make score`; the harness was driven from pwdog-dev over SSH.
+default config, started with `make run-log` from the repo root so the
+logger wrote to `./logs`. Same 19 scenarios and lab services as Phase 4
+(`scripts/dns_listener.py` on :8053, `python3 -m http.server 8080`).
+Manifest: `run.json`. Scored with `make score`; the harness was driven from
+pwdog-dev over SSH. Detection is unchanged by the logger: 19/19 again.
 
 | scenario | expected | sensor raised | result |
 |---|---|---|---|
@@ -32,41 +32,22 @@ then Phase 4, then the benign client. Manifest: `run.json`. Scored with
 
 19/19 scenarios passed
 
-## Sample alerts (Phase 4 types)
+## Logger checks (on this run's real data)
 
-| type | key fields from the alert |
+| check | result |
 |---|---|
-| `dns_zone_transfer` | `query` "lab.local AXFR", port 8053, reason "AXFR zone transfer request for lab.local" |
-| `dns_any_query` | `query` "lab.local ANY", reason "ANY query for lab.local (deprecated, RFC 8482)" |
-| `dns_version_probe` | `query` "version.bind TXT", reason "CHAOS query for version.bind: server fingerprinting" |
-| `http_path_sweep` | dirb: `distinct` 40 at 0.07 s, `samples` /SiteServer /Sources /Statistics /Stats /W3SVC, `user_agent` "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)" |
-| `http_recon_path` | `distinct` 3 in 0.95 s, `samples` /cgi-bin/ /console /phpMyAdmin |
-| `http_scanner_ua` | `user_agent` "Mozilla/5.0 (compatible; Nmap Scripting Engine; https://nmap.org/book/nse.html)", reason "User-Agent names a scanning tool: Nmap" |
-| `http_spoof_header` | `header` "x-forwarded-for: 127.0.0.1", reason "x-forwarded-for claims the request comes from this host" |
+| `make logs`: verify | `OK: 59 rows, chain intact` (57 alerts + `started` + `stopped`) |
+| Every alert stored | 57 alert lines in `sensor.jsonl`, 57 `scan` rows in `logs.db`; per-type counts identical for all 17 types; each alert matched to its row by `wall` + `type`, 0 missing |
+| `detected_scans.log` | 57 lines = 57 scan rows; `tool_logs.log` 2 lines (start, stop); `network_logs.log` and `blocked_ips.log` empty (no raw events, no enforcement yet) |
+| Severity classes | high: recon paths, tiny fragments, overlaps, invalid flags, spoofed header, AXFR; medium: port scans, path sweeps, slow scan, scanner UA, version probe; low: ANY |
+| Permissions | `logs/` 0750; every file (`*.log`, `logs.db`, `-wal`, `-shm`) 0640 |
+| Tamper: edit | Copy of `logs.db`, row 39 (`dns_zone_transfer`) `src` changed 10.10.10.20 to 10.10.10.99: `TAMPERED: row 39: contents do not match its hash (edited)`, exit 1. The live database still verified OK |
+| Tamper: delete | Copy with row 30 deleted: `TAMPERED: row 31: chain broken (a row before it was removed or edited)`, exit 1 |
+| Tamper: truncate | Copy with the newest 2 rows deleted: `OK: 57 rows, chain intact`. Not detected, as ADR-0016 states: a hash chain proves the rows it has are unaltered, not that none were cut from the end. Needs the head hash kept off the host (planned with log shipping) |
+| Rotation | Sensor re-run with `max_bytes` 65536, `backups` 3, `raw_events` on, `dir` /tmp/pwdog-rot, scenarios `syn,fin,dirb`: `network_logs.log` plus `.1`, `.2`, `.3`, each under 64 KiB (65352 to 65376 bytes); older copies dropped as configured. Rotated files 0640. Database: 6012 rows (5035 packets, 961 verified handshakes, 14 alerts, start/stop), chain intact |
+| Retention | Not exercised live (needs 30-day-old data); covered by `test_prune_keeps_chain_verifiable` and `test_prune_removes_old_rotated_files` |
 
-## Observations
-
-- **DNS**: each of AXFR, ANY and `version.bind` raised exactly one alert
-  from one query. AXFR and ANY went over TCP, so they were read from the
-  first payload segment after the handshake.
-- **dirb then Nikto**: `http_path_sweep` doubled 40, 80, 160, 320, 640
-  (dirb, browser-like MSIE 6 User-Agent), then 1280 and 2560 (Nikto,
-  Chrome User-Agent). `http_recon_path` doubled 3 to 384. Neither tool's
-  User-Agent gave it away; what it asked for did, within a second.
-- **Phase 2 and 3 unchanged**: `slow_scan` after 8 ports in 105 s,
-  `mean_gap` 15.01 s, `gap_cv` 0.0; `tiny_fragment` at 1 to 64 datagrams and
-  `syn_scan` with `via_fragments` at 10 to 80 ports; `fragment_overlap` at
-  1 and 2 datagrams.
-- **benign**: 20 completed connections, no alert. The sensor saw 9981
-  completed handshakes in the whole run (dirb and Nikto are real HTTP
-  clients); stop line: 7663 flows, no evictions of any kind.
-
-## Lab finding fixed on the way to 19/19
-
-Run 1 had 18 scenarios and scored 17/18: `nikto` did not raise
-`http_scanner_ua`. A capture showed Nikto 2.6.1 sends a Chrome User-Agent
-on 6437 of 6560 requests and a Shellshock payload on the other 121; "Nikto"
-appears only in 37 query strings. The expectation was out of date, not the
-detector. `nikto` now expects the two behavioural findings, and a new `nse`
-scenario (`nmap --script http-title`) keeps the User-Agent rule tested.
-Details: ADR-0015, "Lab findings".
+Note from the rotation run: with `raw_events` on, the database grew to
+3.2 MB for about 6000 events from three short scans, while the files stayed
+capped by rotation. The database itself has no size cap, only time-based
+retention, which is why `raw_events` defaults to off.
