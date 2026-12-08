@@ -45,6 +45,15 @@ FLOW_TABLE_LIMITS: dict[str, tuple[int, int, int]] = {
 }
 
 
+# detection.signature: name -> (default, minimum, maximum)
+SIGNATURE_LIMITS: dict[str, tuple[int, int, int]] = {
+    "port_threshold": (10, 2, 65535),
+    "window_seconds": (60, 1, 86400),
+    "cooldown_seconds": (300, 1, 86400),
+    "max_sources": (16384, 64, 1_048_576),
+}
+
+
 class ConfigError(Exception):
     """The configuration is invalid. `problems` lists every issue found."""
 
@@ -64,6 +73,20 @@ class FlowTableConfig:
 
 
 @dataclass(frozen=True)
+class SignatureConfig:
+    enabled: bool = True
+    port_threshold: int = 10
+    window_seconds: int = 60
+    cooldown_seconds: int = 300
+    max_sources: int = 16384
+
+
+@dataclass(frozen=True)
+class DetectionConfig:
+    signature: SignatureConfig = SignatureConfig()
+
+
+@dataclass(frozen=True)
 class Config:
     """One validated, immutable configuration snapshot."""
 
@@ -73,6 +96,7 @@ class Config:
     allowlist: NetSet = NetSet()
     flow_table: FlowTableConfig = FlowTableConfig()
     log_level: str = "INFO"
+    detection: DetectionConfig = DetectionConfig()
 
     @property
     def enforcing(self) -> bool:
@@ -114,7 +138,7 @@ def parse_config(text: str) -> Config:
         raise ConfigError(["top level must be a JSON object"])
 
     problems: list[str] = []
-    known = {"version", "interface", "mode", "allowlist", "flow_table", "log_level"}
+    known = {"version", "interface", "mode", "allowlist", "flow_table", "log_level", "detection"}
     for key in sorted(set(raw) - known):
         problems.append(f"unknown key {key!r}")  # catches typos like "allow_list"
 
@@ -178,6 +202,8 @@ def parse_config(text: str) -> Config:
                     "pre_handshake_timeout <= unverified_timeout <= verified_timeout"
                 )
 
+    detection = _parse_detection(raw.get("detection", {}), problems)
+
     if problems:
         raise ConfigError(problems)
     return Config(
@@ -187,7 +213,39 @@ def parse_config(text: str) -> Config:
         allowlist=allowlist,
         flow_table=flow_table,
         log_level=log_level,
+        detection=detection,
     )
+
+
+def _parse_detection(raw: Any, problems: list[str]) -> DetectionConfig:
+    if not isinstance(raw, dict):
+        problems.append("'detection' must be an object")
+        return DetectionConfig()
+    for key in sorted(set(raw) - {"signature"}):
+        problems.append(f"unknown key 'detection.{key}'")
+    sig = raw.get("signature", {})
+    if not isinstance(sig, dict):
+        problems.append("'detection.signature' must be an object")
+        return DetectionConfig()
+    for key in sorted(set(sig) - set(SIGNATURE_LIMITS) - {"enabled"}):
+        problems.append(f"unknown key 'detection.signature.{key}'")
+    enabled = sig.get("enabled", True)
+    if not isinstance(enabled, bool):
+        problems.append(f"'detection.signature.enabled' must be true or false, got {enabled!r}")
+    values: dict[str, int] = {}
+    for key, (default, lo, hi) in SIGNATURE_LIMITS.items():
+        value = sig.get(key, default)
+        if not _is_int(value):
+            problems.append(f"'detection.signature.{key}' must be an integer, got {value!r}")
+        elif not lo <= value <= hi:
+            problems.append(
+                f"'detection.signature.{key}' must be between {lo} and {hi}, got {value}"
+            )
+        else:
+            values[key] = value
+    if len(values) != len(SIGNATURE_LIMITS) or not isinstance(enabled, bool):
+        return DetectionConfig()
+    return DetectionConfig(signature=SignatureConfig(enabled=enabled, **values))
 
 
 def read_config_file(path: Path) -> str:

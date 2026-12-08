@@ -12,7 +12,9 @@
  *  pwdog_verify   BTF tracepoint inet_sock_set_state. Reports a TCP socket
  *                 moving SYN_RECV -> ESTABLISHED: the kernel itself checked
  *                 that the peer echoed our ISN, so the peer's address is real
- *                 (ADR-0001, ADR-0009).
+ *                 (ADR-0001, ADR-0009). Also SYN_SENT -> ESTABLISHED: we
+ *                 opened that connection, so XDP (ingress only) must not
+ *                 mistake its replies for probes (ADR-0012).
  *
  * The verifier rejects any packet access it can't prove is inside
  * [data, data_end), so every header read below is preceded by a bounds check.
@@ -36,9 +38,15 @@
 #define AF_INET      2
 #define AF_INET6     10
 #define TCP_ESTABLISHED 1
+#define TCP_SYN_SENT    2
 #define TCP_SYN_RECV    3
 
 char LICENSE[] SEC("license") = "Dual MIT/GPL";
+
+/* Set by the loader before load: the inode of its network namespace.
+ * Tracepoints fire for every socket on the machine, in every namespace
+ * (containers included); only sockets in ours describe this sensor's host. */
+const volatile __u32 target_netns = 0;
 
 /* Kernel -> userspace events. 4 MiB: a burst of ~60k events before loss. */
 struct {
@@ -225,10 +233,19 @@ int BPF_PROG(pwdog_verify, const struct sock *sk, const int oldstate, const int 
 {
 	struct pwdog_event *ev;
 	__u16 family;
+	__u8 kind;
 
-	if (oldstate != TCP_SYN_RECV || newstate != TCP_ESTABLISHED)
+	if (newstate != TCP_ESTABLISHED)
+		return 0;
+	if (oldstate == TCP_SYN_RECV)
+		kind = PWDOG_EV_VERIFIED;  /* they connected to us: their address is proven */
+	else if (oldstate == TCP_SYN_SENT)
+		kind = PWDOG_EV_LOCAL;     /* we connected out: replies are not probes */
+	else
 		return 0;
 	if (BPF_CORE_READ(sk, sk_protocol) != PROTO_TCP)
+		return 0;
+	if (BPF_CORE_READ(sk, __sk_common.skc_net.net, ns.inum) != target_netns)
 		return 0;
 	family = BPF_CORE_READ(sk, __sk_common.skc_family);
 	if (family != AF_INET && family != AF_INET6)
@@ -241,9 +258,8 @@ int BPF_PROG(pwdog_verify, const struct sock *sk, const int oldstate, const int 
 	}
 	__builtin_memset(ev, 0, sizeof(*ev));
 	ev->ts_ns = bpf_ktime_get_ns();
-	ev->kind = PWDOG_EV_VERIFIED;
-	/* This is the accepted (server-side) socket: skc_daddr/skc_dport is the
-	 * peer, skc_rcv_saddr/skc_num is us. Report the peer as the source,
+	ev->kind = kind;
+	/* skc_daddr/skc_dport is the peer, skc_rcv_saddr/skc_num is us. Report the peer as the source,
 	 * matching how packets are reported. skc_num is host order, skc_dport
 	 * network order. */
 	ev->sport = bpf_ntohs(BPF_CORE_READ(sk, __sk_common.skc_dport));
@@ -260,6 +276,6 @@ int BPF_PROG(pwdog_verify, const struct sock *sk, const int oldstate, const int 
 		BPF_CORE_READ_INTO(ev->daddr, sk, __sk_common.skc_v6_rcv_saddr.in6_u.u6_addr8);
 	}
 	bpf_ringbuf_submit(ev, 0);
-	bump(STAT_VERIFIED);
+	bump(kind == PWDOG_EV_VERIFIED ? STAT_VERIFIED : STAT_LOCAL);
 	return 0;
 }

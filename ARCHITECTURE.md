@@ -67,6 +67,7 @@ Each row is a deliberate deviation from the original architecture, with the reas
 | Config falls back to defaults and overwrites the admin's file | Fails closed at startup with every problem listed; reload keeps last good | Defaults had an empty allowlist; a typo could make the gateway blockable | ADR-0006 |
 | Per-IP state could be flushed by flooding | Tiered flow eviction + least-evidence source eviction | Memory is attacker-sized; plain LRU lets a scanner erase its own trail | ADR-0008 |
 | Python calls `portwall block-ip` via subprocess as root | Unprivileged Python talks to a capability-dropping C loader over a fixed 3-command protocol | No privileged parser of network input; crash fails open | ADR-0011 |
+| Signature detector classifies every packet, unbounded per-IP state | First packet of remote-started flows only, handshake-verified ports withdrawn, bounded LRU state | Fewer false positives; memory can't be exhausted | ADR-0012 |
 | Runs as root | Exactly `CAP_BPF` + `CAP_NET_ADMIN` + `CAP_PERFMON`; no `CAP_NET_RAW` (XDP needs no raw socket) | Least privilege; fixes v1's "requires root" limitation | ADR-0010 |
 | Flat `src/pwdog-tool/` scripts | Installable `src/pwdog/` package (`pip install -e .`) | Importable, testable, versioned; module names kept 1:1 | Phase 0 |
 | No environment checks | `make verify` checks kernel, BTF, NIC driver, toolchain | Those facts decide the XDP toolchain; fail early, not mid-build | Phase 0 |
@@ -147,3 +148,25 @@ Each row is a deliberate deviation from the original architecture, with the reas
   namespaces (`make test-bpf`).
 - **Logging.** Loader `stats` counters: packets, tcp_events, ringbuf_full,
   block_drops, malformed, fragments, non_tcp, verified.
+
+### Phase 2: signature detection (`src/pwdog/signature_scan_detector.py`, `scripts/harness.py`)
+
+- **Purpose.** Turn probe flags into alerts: `syn_scan`, `fin_scan`,
+  `null_scan`, `xmas_scan`, `maimon_scan`, `ack_scan`, `invalid_flags`.
+  Each alert carries distinct ports, sample ports, probe count, duration,
+  observed TTL and window values (nmap's `-sS` probes show window 1024), and
+  whether the source is allowlisted.
+- **Design (ADR-0012).** First packet of remote-started flows only;
+  threshold/window/cooldown from `detection.signature` in the config;
+  verified handshakes withdraw their port; egress-aware through the tracepoint's
+  SYN_SENT → ESTABLISHED event; tracepoint filtered to our network namespace.
+- **Security notes.** State bounded (LRU over source × type, ≤1024 ports
+  each). Alerts don't block: enforcement waits for the gate (Phase 9).
+- **Tests.** Unit (classification table, thresholds, cooldown/doubling,
+  client vs scanner, outbound replies, bounds); kernel e2e (Xmas probes →
+  alert through the real pipeline; outbound connection → `local_established`);
+  harness: 9 scenarios scored against the sensor log (`make score`).
+- **Logging.** Alerts are JSON lines with `"event":"alert"` and a wall-clock
+  `wall` field for cross-VM scoring; `make run-log` saves them to
+  `notes/harness/sensor.jsonl`.
+- **Known misses.** Slow scans (Phase 3), distributed scans, UDP scans (out of scope).

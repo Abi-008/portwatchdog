@@ -26,9 +26,11 @@ from pwdog.ingest import (
     ControlEvent,
     IngestError,
     Loader,
+    LocalEvent,
     PacketEvent,
     VerifiedEvent,
 )
+from pwdog.signature_scan_detector import SignatureScanDetector
 
 SIOCGIFADDR = 0x8915
 ECE_CWR = 0xC0
@@ -70,7 +72,7 @@ def emit(record: dict[str, object]) -> None:
     sys.stdout.flush()
 
 
-def run(config_path: Path, loader_path: Path) -> int:
+def run(config_path: Path, loader_path: Path, packets: bool = True) -> int:
     try:
         manager = ConfigManager(config_path)
     except ConfigError as exc:
@@ -79,6 +81,7 @@ def run(config_path: Path, loader_path: Path) -> int:
     cfg = manager.get_config()
     local = local_addresses(cfg.interface)
     table = FlowTable(cfg.flow_table, is_local=lambda a: a in local)
+    signature = SignatureScanDetector(cfg.detection.signature)
 
     stop = False
 
@@ -112,6 +115,16 @@ def run(config_path: Path, loader_path: Path) -> int:
                     break
                 if isinstance(ev, PacketEvent):
                     flow = table.observe(ev.packet, ev.ts)
+                    alert = signature.observe(ev.packet, flow, ev.ts, ev.ttl, ev.window)
+                    if alert is not None:
+                        record = alert.as_dict()
+                        # Alerts still fire for allowlisted sources; the
+                        # allowlist only ever stops enforcement (ADR-0001).
+                        record["allowlisted"] = ev.packet.src in cfg.allowlist
+                        record["wall"] = round(time.time(), 3)  # for cross-VM scoring
+                        emit(record)
+                    if not packets:
+                        continue
                     src = table.source(ev.packet.src)
                     emit(
                         {
@@ -130,7 +143,10 @@ def run(config_path: Path, loader_path: Path) -> int:
                         }
                     )
                 elif isinstance(ev, VerifiedEvent):
+                    if ev.dst not in local:  # another interface's socket: not ours to judge
+                        continue
                     table.mark_verified(ev.src, ev.sport, ev.dst, ev.dport, ev.ts)
+                    signature.handshake_verified(ev.src, ev.dport)
                     emit(
                         {
                             "event": "verified",
@@ -141,6 +157,10 @@ def run(config_path: Path, loader_path: Path) -> int:
                             "dport": ev.dport,
                         }
                     )
+                elif isinstance(ev, LocalEvent):
+                    if ev.local not in local:
+                        continue
+                    table.mark_local(ev.peer, ev.pport, ev.local, ev.lport, ev.ts)
                 elif isinstance(ev, ControlEvent):
                     emit(
                         {
@@ -171,8 +191,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="pwdog", description=__doc__)
     ap.add_argument("--config", type=Path, default=DEFAULT_PATH)
     ap.add_argument("--loader", type=Path, default=DEFAULT_LOADER)
+    ap.add_argument("--alerts-only", action="store_true", help="don't log every packet")
     args = ap.parse_args(argv)
-    return run(args.config, args.loader)
+    return run(args.config, args.loader, packets=not args.alerts_only)
 
 
 if __name__ == "__main__":

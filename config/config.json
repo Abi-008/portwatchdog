@@ -11,5 +11,14 @@
     "verified_timeout": 600,
     "source_timeout": 3600
   },
+  "detection": {
+    "signature": {
+      "enabled": true,
+      "port_threshold": 10,
+      "window_seconds": 60,
+      "cooldown_seconds": 300,
+      "max_sources": 16384
+    }
+  },
   "log_level": "INFO"
 }

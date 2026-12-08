@@ -143,3 +143,24 @@ def test_snapshot_is_immutable() -> None:
     cfg = parse_config(json.dumps(MINIMAL))
     with pytest.raises(AttributeError):
         cfg.mode = "enforce"  # type: ignore[misc]
+
+
+def test_detection_defaults_and_overrides() -> None:
+    cfg = parse_config(json.dumps(MINIMAL))
+    assert cfg.detection.signature.enabled and cfg.detection.signature.port_threshold == 10
+    cfg = parse_config(json.dumps(dict(MINIMAL, detection={"signature": {"port_threshold": 25}})))
+    assert cfg.detection.signature.port_threshold == 25
+
+
+@pytest.mark.parametrize(
+    "detection,msg",
+    [
+        ({"signature": {"port_threshold": 1}}, "between"),
+        ({"signature": {"enabled": "yes"}}, "true or false"),
+        ({"signature": {"treshold": 5}}, "detection.signature.treshold"),
+        ({"behavioral": {}}, "detection.behavioral"),
+        ([], "must be an object"),
+    ],
+)
+def test_detection_validation(detection: object, msg: str) -> None:
+    assert msg in "\n".join(problems_of(json.dumps(dict(MINIMAL, detection=detection))))

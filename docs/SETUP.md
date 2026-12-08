@@ -13,7 +13,7 @@ Contents: [Lab at a glance](#the-lab-at-a-glance) · [Quick reference](#quick-re
 [pwdog-attacker](#pwdog-attacker-kali) · [Lab network](#the-lab-network) ·
 [Git and GitHub](#git-and-github) · [Pull requests](#pull-requests) ·
 [Python environment](#python-environment) · [eBPF toolchain](#ebpf-toolchain) ·
-[Environment check](#environment-check-make-verify) · [Build and run](#build-and-run-the-sensor) · [Troubleshooting](#troubleshooting) ·
+[Environment check](#environment-check-make-verify) · [Build and run](#build-and-run-the-sensor) · [Scan harness](#scan-harness) · [Troubleshooting](#troubleshooting) ·
 [Coming setups](#coming-setups)
 
 Words in `<angle brackets>` are placeholders: replace them, brackets included.
@@ -114,6 +114,8 @@ Two rules that keep the lab safe: **aim scans only at 10.10.10.10**, and
 | `ls -l /sys/kernel/btf/vmlinux` | Check the kernel ships BTF |
 | `sudo bpftool prog show` · `sudo bpftool map show` | List loaded BPF programs · maps |
 | `make bpf` · `make install-loader` · `make run` | Build · install with capabilities · run the sensor |
+| `make run-log` · `make score` | Sensor with alerts saved · score a harness run |
+| `sudo python3 scripts/harness.py run --target 10.10.10.10` | (Kali) Run the scan scenarios |
 | `getcap /usr/local/libexec/pwdog/pwdog-loader` | Show the loader's capabilities |
 
 Memory hooks: where am I (`pwd`), what's here (`ls`), go there (`cd`) · look, pack, seal, ship (`status`, `add`, `commit`, `push`).
@@ -446,6 +448,39 @@ never touches `ens160`.
 | `"xdp_mode":"generic"` | The card isn't vmxnet3: `make verify IFACE=ens160` |
 | No `packet` lines during a scan | Scanning the wrong address, or Kali's lab card is down: `ping -c 3 10.10.10.10` from Kali |
 
+## Scan harness
+
+**Why.** A detector is only as good as the attacks you've checked it against.
+The harness runs nine fixed scenarios from Kali (SYN, FIN, NULL, Xmas, ACK,
+Maimon, connect, one invalid SYN+FIN packet, and a benign client), records
+when each ran, and scores the sensor's alerts against them. Its results table
+is the evidence for the README.
+
+**One-time on Kali:** the repo is at `~/code/portwatchdog` (clone it as in
+"Get the repo onto a machine" if it isn't). `nmap` and `hping3` are already there.
+
+**Each run**, three terminals:
+
+1. pwdog-dev, terminal A: `cd ~/code/portwatchdog && python3 -m http.server 8080`
+   (the open port the benign scenario talks to)
+2. pwdog-dev, terminal B: `cd ~/code/portwatchdog && make run-log` (leave it running)
+3. Kali: disconnect the NAT card (VMware below), then
+   `cd ~/code/portwatchdog && git pull && sudo python3 scripts/harness.py run --target 10.10.10.10`
+   It takes about 2 minutes and writes `notes/harness/run.json`. Then
+   `git add notes/harness/run.json && git commit -m "Harness run" && git push`
+   (reconnect the NAT card first so the push reaches GitHub).
+4. pwdog-dev: stop terminal B (Ctrl+C), then `git pull && make score`.
+
+**You should see** a table ending in `9/9 scenarios passed`, saved to
+`notes/harness/results.md`. Commit it.
+
+| You see | Fix |
+|---|---|
+| `benign connect failed: Connection refused` | Terminal A isn't running the http.server |
+| `refusing: … is outside the lab network` | Target must be 10.10.10.x |
+| A scenario shows `none` | Was `make run-log` running during the run? Check `notes/harness/sensor.jsonl` has `alert` lines |
+| Everything shifted by one scenario | VM clocks differ by more than 2 s: `timedatectl` on both; VMware Tools keeps them in sync |
+
 ## Troubleshooting
 
 | You see | Means | Fix |
@@ -473,6 +508,7 @@ Each lands here as its own section when its phase starts.
 | eBPF toolchain | Added 2026-12-08 | clang, libbpf, bpftool |
 | Environment check | Added 2026-12-08 | `make verify`, `make env-report` |
 | Pull requests | Added 2026-12-08 | Testing a branch, merging |
+| Scan harness | Added 2026-12-08 | Nine scan scenarios from Kali, `make run-log`, `make score` |
 | Build and run the sensor | Added 2026-12-08 | `make bpf`, `make install-loader` (capabilities instead of root), `make run`, `make test-bpf` |
 | Test harness | Phase 2 | Running scans from Kali and reading results |
 | VPS sensor | End of Phase 1 | Small cloud server, SSH lockdown, capture-only sensor |
