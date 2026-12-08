@@ -224,7 +224,9 @@ check_python() {
     else
         fail python "$ver is older than 3.12" "use Ubuntu 24.04's python3"
     fi
-    if [[ -z "${VIRTUAL_ENV:-}" ]]; then
+    if [[ -z "${VIRTUAL_ENV:-}" && -x .venv/bin/python ]]; then
+        pass venv ".venv present (make targets use it directly)"
+    elif [[ -z "${VIRTUAL_ENV:-}" ]]; then
         warn venv "no virtual environment active" "source .venv/bin/activate   (or: make install)"
     else
         pass venv "$VIRTUAL_ENV"
