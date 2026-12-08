@@ -183,7 +183,11 @@ class GeoIP:
             return None
         meta = reader.metadata()
         built = time.strftime("%Y-%m-%d", time.gmtime(meta.build_epoch))
-        self.source = f"{meta.database_type} {built}"
+        # Name every database that answered, not just the last one opened:
+        # country/city come from the City file, ASN/org from the ASN file, and
+        # an alert's provenance should say both.
+        this = f"{meta.database_type} {built}"
+        self.source = this if self.source is None else f"{self.source} + {this}"
         return reader
 
     @property

@@ -211,7 +211,8 @@ def test_geoip_lookup_from_offline_databases(tmp_path: Path) -> None:
     hit = geo.lookup(ipaddress.ip_address("1.2.3.7"))
     assert hit["country"] == "IN" and hit["city"] == "Chennai" and hit["region"] == "Tamil Nadu"
     assert hit["asn"] == 64500 and hit["org"] == "Example Net" and hit["found"] is True
-    assert hit["source"].startswith("DBIP-ASN-Lite") or hit["source"].startswith("DBIP-City")
+    # Both databases are named: location came from one, ASN from the other.
+    assert hit["source"].startswith("DBIP-City-Lite ") and " + DBIP-ASN-Lite " in hit["source"]
     miss = geo.lookup(ipaddress.ip_address("9.9.9.9"))
     assert miss["found"] is False
     p = Profiler(ProfilerConfig(), None, geo)
