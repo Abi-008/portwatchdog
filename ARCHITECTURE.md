@@ -225,7 +225,7 @@ Each row is a deliberate deviation from the original architecture, with the reas
 - **Tests.** `tests/test_app_detector.py`; 22 kernel tests in total, including
   payload watch-lists, two segments per flow, padding, the 512-byte cap and an
   end-to-end DNS + HTTP run; harness scenarios `dns_axfr`, `dns_any`,
-  `dns_version`, `dirb`, `nikto`, `spoof` (19 in total).
+  `dns_version`, `dirb`, `nikto`, `nse`, `spoof` (19 in total).
 - **Logging.** Alerts carry `query` (DNS), `method`, `path`, `user_agent` or
   `header` (HTTP), `distinct` and the last 5 `samples`. Loader stat `payloads`.
 - **Known misses.** No TCP stream reassembly (junk-first or split requests);

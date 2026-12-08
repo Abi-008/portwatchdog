@@ -463,7 +463,8 @@ for the README.
   packet.
 - Phase 4: a DNS zone-transfer attempt (`dig AXFR`), an ANY query, a server
   version probe (`dig CH TXT version.bind`), a `dirb` directory brute force,
-  a 30-second `nikto` run, and one request with a spoofed
+  a 30-second `nikto` run, one Nmap NSE `http-title` request (its
+  User-Agent names Nmap; current Nikto's does not), and one request with a spoofed
   `X-Forwarded-For: 127.0.0.1`. `dirb` runs before `nikto` on purpose: after
   Nikto's thousands of paths, dirb's 959 would not double the count, so they
   would not re-alert inside the cooldown.
