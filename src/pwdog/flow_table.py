@@ -192,9 +192,41 @@ class FlowTable:
         flow.last_seen = now
         self._insert(key, flow)
 
-        if pkt.src == flow.initiator and not self.is_local(flow.initiator):
+        # Unsolicited SYN-ACKs (OTHER) are replies, usually to our own outbound
+        # connections before the kernel's ESTABLISHED event arrives, or
+        # backscatter from someone spoofing us: not evidence of a scan.
+        if (
+            pkt.src == flow.initiator
+            and flow.state is not FlowState.OTHER
+            and not self.is_local(flow.initiator)
+        ):
             self._update_source(pkt, flow, now)
         return flow
+
+    def mark_local(self, peer: Addr, pport: int, local: Addr, lport: int, now: float) -> None:
+        """We opened this connection (kernel SYN_SENT -> ESTABLISHED, ADR-0012).
+
+        XDP sees only ingress, so the first packet we saw was the peer's
+        SYN-ACK and the flow was recorded with the peer as initiator. Fix
+        the direction so later packets from the peer are never probes.
+        """
+        key = flow_key(6, peer, pport, local, lport)
+        flow = self._pop(key)
+        if flow is None:
+            flow = Flow(
+                initiator=local,
+                iport=lport,
+                responder=peer,
+                rport=pport,
+                state=FlowState.LOCAL_INITIATED,
+                first_seen=now,
+                last_seen=now,
+            )
+        elif flow.state is not FlowState.VERIFIED:
+            flow.initiator, flow.iport, flow.responder, flow.rport = local, lport, peer, pport
+            flow.state = FlowState.LOCAL_INITIATED
+        flow.last_seen = now
+        self._insert(key, flow)
 
     def mark_verified(self, a: Addr, aport: int, b: Addr, bport: int, now: float) -> bool:
         """Called from the kernel tracepoint event (SYN_RECV → ESTABLISHED).
@@ -268,9 +300,7 @@ class FlowTable:
     def _new_flow(self, pkt: Packet, now: float) -> Flow:
         syn_only = pkt.flags & (SYN | ACK) == SYN
         if syn_only:
-            state = (
-                FlowState.LOCAL_INITIATED if self.is_local(pkt.src) else FlowState.SYN_SEEN
-            )
+            state = FlowState.LOCAL_INITIATED if self.is_local(pkt.src) else FlowState.SYN_SEEN
         elif pkt.flags & SYN:  # SYN-ACK we never asked for
             state = FlowState.OTHER
         else:  # first packet has no SYN: FIN, NULL, Xmas, ACK probe or mid-stream
@@ -293,8 +323,10 @@ class FlowTable:
             flow.rst_seen = True
             return
         from_responder = pkt.src == flow.responder and pkt.sport == flow.rport
-        if flow.state is FlowState.SYN_SEEN and from_responder and pkt.flags & (SYN | ACK) == (
-            SYN | ACK
+        if (
+            flow.state is FlowState.SYN_SEEN
+            and from_responder
+            and pkt.flags & (SYN | ACK) == (SYN | ACK)
         ):
             flow.state = FlowState.HALF_OPEN
         elif (

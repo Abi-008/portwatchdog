@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from pwdog.ingest import ControlEvent, Event, Loader, PacketEvent, VerifiedEvent
+from pwdog.ingest import ControlEvent, Event, Loader, LocalEvent, PacketEvent, VerifiedEvent
 
 ROOT = Path(__file__).resolve().parents[1]
 LOADER = ROOT / "build" / "bpf" / "pwdog-loader"
@@ -197,3 +197,52 @@ def test_killing_the_loader_detaches_xdp(lab: dict[str, str]) -> None:
     ld.proc.wait()
     time.sleep(0.3)
     assert "xdp" not in sh("ip", "-n", NS_S, "link", "show", "vs0").stdout
+
+
+def test_outbound_connection_is_reported_as_local(loader: Loader) -> None:
+    """We connect out from the sensor namespace: the kernel's SYN_SENT ->
+    ESTABLISHED event tells the flow table the replies are ours."""
+    server = subprocess.Popen(
+        ["ip", "netns", "exec", NS_A, sys.executable, "-c",
+         "import socket,time;s=socket.socket();s.setsockopt(socket.SOL_SOCKET,"
+         "socket.SO_REUSEADDR,1);s.bind(('0.0.0.0',9090));s.listen();"
+         "c,_=s.accept();time.sleep(0.5)"],
+    )
+    try:
+        time.sleep(0.5)
+        sh("ip", "netns", "exec", NS_S, sys.executable, "-c",
+           f"import socket;socket.create_connection(('{ATTACKER_IP}',9090),timeout=3).close()")
+        events = collect(loader, 1.5)
+    finally:
+        server.kill()
+        server.wait()
+    local = [e for e in events if isinstance(e, LocalEvent)]
+    assert len(local) == 1
+    assert local[0].peer == ATTACKER and local[0].pport == 9090
+    assert not [e for e in events if isinstance(e, VerifiedEvent)]
+
+
+def test_sensor_raises_xmas_scan_alert_end_to_end(lab: dict[str, str], tmp_path: Path) -> None:
+    """The whole pipeline: crafted Xmas probes -> XDP -> loader -> sensor -> alert."""
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"version": 1, "interface": "vs0"}))
+    cfg.chmod(0o644)
+    sensor = subprocess.Popen(
+        [sys.executable, "-m", "pwdog.sensor", "--config", str(cfg),
+         "--loader", lab["loader"], "--alerts-only"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        time.sleep(1.5)  # loader attach
+        for port in range(1000, 1012):
+            send(lab, "0x29", port)
+        time.sleep(1.0)
+    finally:
+        sensor.terminate()
+        out, err = sensor.communicate(timeout=10)
+    records = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
+    alerts = [r for r in records if r.get("event") == "alert"]
+    assert len(alerts) == 1, out + err
+    a = alerts[0]
+    assert a["type"] == "xmas_scan" and a["src"] == ATTACKER_IP
+    assert a["distinct_ports"] == 10 and a["allowlisted"] is False

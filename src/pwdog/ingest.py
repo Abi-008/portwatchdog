@@ -54,6 +54,17 @@ class VerifiedEvent:
 
 
 @dataclass(frozen=True)
+class LocalEvent:
+    """We opened a connection to `peer` (kernel SYN_SENT -> ESTABLISHED)."""
+
+    ts: float
+    peer: Addr
+    pport: int
+    local: Addr
+    lport: int
+
+
+@dataclass(frozen=True)
 class ControlEvent:
     """ready / ack / stats / expired / error lines from the loader."""
 
@@ -61,7 +72,7 @@ class ControlEvent:
     data: dict[str, object]
 
 
-Event = PacketEvent | VerifiedEvent | ControlEvent
+Event = PacketEvent | VerifiedEvent | LocalEvent | ControlEvent
 CONTROL_KINDS = {"ready", "ack", "stats", "expired", "error"}
 
 
@@ -118,6 +129,14 @@ def parse_line(line: str) -> Event:
             sport=_uint(obj, "sport", 16),
             dst=_addr(obj, "dst"),
             dport=_uint(obj, "dport", 16),
+        )
+    if kind == "local_established":
+        return LocalEvent(
+            ts=_uint(obj, "ts_ns", 64) / 1e9,
+            peer=_addr(obj, "src"),
+            pport=_uint(obj, "sport", 16),
+            local=_addr(obj, "dst"),
+            lport=_uint(obj, "dport", 16),
         )
     if kind in CONTROL_KINDS:
         return ControlEvent(kind=str(kind), data=obj)

@@ -34,6 +34,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
@@ -107,9 +108,10 @@ static int handle_event(void *ctx, void *data, size_t size)
 		       (unsigned long long)ev->ts_ns, src, dst, ev->sport, ev->dport,
 		       ev->tcp_flags, ev->ttl, ev->ip_id, ev->window, ev->frag,
 		       ev->ip_len, ev->ifindex);
-	} else if (ev->kind == PWDOG_EV_VERIFIED) {
-		printf("{\"kind\":\"verified\",\"ts_ns\":%llu,\"src\":\"%s\",\"dst\":\"%s\","
+	} else if (ev->kind == PWDOG_EV_VERIFIED || ev->kind == PWDOG_EV_LOCAL) {
+		printf("{\"kind\":\"%s\",\"ts_ns\":%llu,\"src\":\"%s\",\"dst\":\"%s\","
 		       "\"sport\":%u,\"dport\":%u}\n",
+		       ev->kind == PWDOG_EV_VERIFIED ? "verified" : "local_established",
 		       (unsigned long long)ev->ts_ns, src, dst, ev->sport, ev->dport);
 	}
 	return 0;
@@ -142,7 +144,7 @@ static void print_stats(struct pwdog_bpf *skel)
 {
 	static const char *names[STAT__MAX] = {
 		"packets", "tcp_events", "ringbuf_full", "block_drops",
-		"malformed", "fragments", "non_tcp", "verified",
+		"malformed", "fragments", "non_tcp", "verified", "local",
 	};
 	int ncpu = libbpf_num_possible_cpus();
 	if (ncpu <= 0 || ncpu > 4096)
@@ -296,9 +298,20 @@ int main(int argc, char **argv)
 	signal(SIGTERM, on_signal);
 	signal(SIGPIPE, on_signal);         /* parent went away: exit, detach */
 
+	struct stat ns;
+	if (stat("/proc/self/ns/net", &ns)) {
+		fprintf(stderr, "pwdog-loader: cannot read own netns: %s\n", strerror(errno));
+		return 1;
+	}
+
 	/* ---- privileged phase ---- */
-	skel = pwdog_bpf__open_and_load();
+	skel = pwdog_bpf__open();
 	if (!skel) {
+		fprintf(stderr, "pwdog-loader: open failed: %s\n", strerror(errno));
+		goto out;
+	}
+	skel->rodata->target_netns = (__u32)ns.st_ino;   /* baked in before the verifier runs */
+	if (pwdog_bpf__load(skel)) {
 		fprintf(stderr, "pwdog-loader: load failed: %s (need CAP_BPF, CAP_PERFMON)\n",
 			strerror(errno));
 		goto out;

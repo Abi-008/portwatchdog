@@ -6,6 +6,7 @@
 
 #define PWDOG_EV_PACKET   1  /* one TCP segment seen by XDP              */
 #define PWDOG_EV_VERIFIED 2  /* kernel TCP: SYN_RECV -> ESTABLISHED (ADR-0009) */
+#define PWDOG_EV_LOCAL    3  /* kernel TCP: SYN_SENT -> ESTABLISHED (we connected out) */
 
 #define PWDOG_FRAG_MF   0x1  /* more-fragments bit set                    */
 #define PWDOG_FRAG_DF   0x2  /* don't-fragment bit set                    */
@@ -47,6 +48,7 @@ enum pwdog_stat {
 	STAT_FRAGMENTS,     /* non-first IPv4 fragments (no TCP header)     */
 	STAT_NON_TCP,       /* IP but not TCP (passed, not reported)        */
 	STAT_VERIFIED,      /* verified-handshake events                    */
+	STAT_LOCAL,         /* outbound-connection events                   */
 	STAT__MAX,
 };
 
