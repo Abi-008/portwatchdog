@@ -17,6 +17,7 @@ import dataclasses
 import fcntl
 import ipaddress
 import json
+import os
 import signal
 import socket
 import struct
@@ -25,7 +26,7 @@ import time
 from pathlib import Path
 from types import FrameType
 
-from pwdog import __version__
+from pwdog import __version__, privdrop
 from pwdog.app_detector import AppDetector
 from pwdog.config_manager import DEFAULT_PATH, Config, ConfigError, ConfigManager
 from pwdog.control import ControlError, ControlServer, Request
@@ -292,6 +293,7 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
                 read_uids=cfg.control.read_uids,
                 max_clients=cfg.control.max_clients,
                 audit=emit,
+                start=False,  # started after the capability drop below
             )
         except (ControlError, OSError) as exc:
             # Fail closed, like the log: an unanswerable or hijackable control
@@ -314,6 +316,23 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
         if control is not None:
             control.close()  # don't leave a socket nobody answers
         return 1
+
+    # As a systemd service the sensor holds the loader's three capabilities
+    # (ambient, only to hand them over; ADR-0021). The loader has attached
+    # and dropped its own by now (it answered "ready"), so drop ours before
+    # any thread starts. Run by hand the sensor holds none: nothing to do.
+    dropped: dict[str, int] | None = None
+    if privdrop.holds_any():
+        try:
+            dropped = privdrop.drop_all()
+        except privdrop.PrivDropError as exc:
+            print(f"pwdog: refusing to run with capabilities: {exc}", file=sys.stderr)
+            loader.close()
+            if control is not None:
+                control.close()
+            return 1
+    if control is not None:
+        control.start()
 
     protected = set(local)
     if cfg.enforcement.protect_gateway_and_dns:
@@ -338,6 +357,8 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
             "profiles": len(profiler.profiles),
             "geoip": geoip.source,
             "protected": sorted(str(a) for a in protected),
+            "capabilities_dropped": dropped is not None,
+            "uid": os.geteuid(),
         }
     )
     for warning in warnings:

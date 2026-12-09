@@ -11,12 +11,19 @@ BPFTOOL ?= bpftool
 CLANG   ?= clang
 BUILD   := build/bpf
 LIBEXEC := /usr/local/libexec/pwdog
+# Who may run the loader: the pwdog group once the service is installed
+# (you are added to it), else your own group.
+LOADER_GROUP = $$(getent group pwdog >/dev/null && echo pwdog || id -gn)
+# The notifier follows the service's logs once the service is installed.
+NOTIFY_CONFIG := $(if $(wildcard /etc/portwatchdog/config.json),/etc/portwatchdog/config.json,$(CURDIR)/config/config.json)
+SERVICE_VENV  := /opt/pwdog/venv
+GEOIP_SHARE   := /usr/local/share/pwdog/geoip
 # Hardened userspace build: fortify, stack protector, full RELRO, PIE.
 LOADER_CFLAGS := -O2 -g -Wall -Wextra -Werror -D_FORTIFY_SOURCE=2 -fstack-protector-strong \
                  -fPIE -pie -Wl,-z,relro,-z,now
 
 .DEFAULT_GOAL := help
-.PHONY: help venv install test lint verify env-report bpf install-loader run run-log score logs profiles status geoip notify install-notifier uninstall-notifier test-bpf clean
+.PHONY: help venv install test lint verify env-report bpf install-loader run run-log score logs profiles status geoip notify install-notifier uninstall-notifier install-service uninstall-service test-bpf clean
 
 help:  ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-11s %s\n", $$1, $$2}'
@@ -65,7 +72,7 @@ $(BUILD)/pwdog-loader: bpf/pwdog_loader.c bpf/pwdog.h $(BUILD)/pwdog.skel.h
 
 install-loader: bpf  ## (sudo) Install the loader root-owned with exactly 3 capabilities
 	sudo install -d -o root -g root -m 0755 $(LIBEXEC)
-	sudo install -o root -g $$(id -gn) -m 0750 $(BUILD)/pwdog-loader $(LIBEXEC)/pwdog-loader
+	sudo install -o root -g $(LOADER_GROUP) -m 0750 $(BUILD)/pwdog-loader $(LIBEXEC)/pwdog-loader
 	sudo setcap cap_bpf,cap_net_admin,cap_perfmon=ep $(LIBEXEC)/pwdog-loader
 	getcap $(LIBEXEC)/pwdog-loader
 
@@ -93,7 +100,7 @@ UNIT_DIR := $(HOME)/.config/systemd/user
 
 install-notifier:  ## Start the notifier with every desktop login (systemd user service, no sudo)
 	mkdir -p $(UNIT_DIR)
-	sed 's|@REPO@|$(CURDIR)|g' systemd/pwdog-notifier.service.in > $(UNIT_DIR)/pwdog-notifier.service
+	sed -e 's|@REPO@|$(CURDIR)|g' -e 's|@CONFIG@|$(NOTIFY_CONFIG)|g' systemd/pwdog-notifier.service.in > $(UNIT_DIR)/pwdog-notifier.service
 	systemctl --user daemon-reload
 	systemctl --user enable --now pwdog-notifier.service
 	systemctl --user --no-pager status pwdog-notifier.service | head -5
@@ -111,6 +118,37 @@ logs:  ## Log summary: counts by type, hash-chain check, newest 10 events (logs/
 score:  ## Score the harness run (notes/harness/run.json) against the sensor log
 	$(VPY) scripts/harness.py score notes/harness/run.json notes/harness/sensor.jsonl \
 	  | tee notes/harness/results.md
+
+install-service: bpf  ## (sudo) Run the sensor as a hardened systemd service, user pwdog, at boot
+	$(VPY) -m pip wheel --quiet --wheel-dir build/wheels .
+	$(VPY) scripts/service_config.py config/config.json --admin-uid $$(id -u) > build/service-config.json
+	getent group pwdog >/dev/null || sudo groupadd --system pwdog
+	id pwdog >/dev/null 2>&1 || sudo useradd --system --gid pwdog --no-create-home \
+	  --home-dir /var/lib/pwdog --shell /usr/sbin/nologin pwdog
+	sudo usermod --append --groups pwdog $$(id -un)
+	sudo install -d -o root -g root -m 0755 $(LIBEXEC)
+	sudo install -o root -g pwdog -m 0750 $(BUILD)/pwdog-loader $(LIBEXEC)/pwdog-loader
+	sudo setcap cap_bpf,cap_net_admin,cap_perfmon=ep $(LIBEXEC)/pwdog-loader
+	sudo $(PY) -m venv --clear $(SERVICE_VENV)
+	sudo $(SERVICE_VENV)/bin/pip install --quiet --no-index --find-links build/wheels pwdog
+	sudo ln -s -f $(SERVICE_VENV)/bin/pwdog /usr/local/bin/pwdog
+	sudo install -d -o root -g pwdog -m 0750 /etc/portwatchdog
+	sudo test -e /etc/portwatchdog/config.json || sudo install -o root -g pwdog -m 0640 \
+	  build/service-config.json /etc/portwatchdog/config.json
+	sudo install -d -o root -g pwdog -m 0750 $(GEOIP_SHARE)
+	for db in geoip/*.mmdb; do [ -e "$$db" ] && sudo install -o root -g pwdog -m 0640 "$$db" $(GEOIP_SHARE)/; done; true
+	sudo install -o root -g root -m 0644 systemd/pwdog.service /etc/systemd/system/pwdog.service
+	sudo systemctl daemon-reload
+	sudo systemctl enable --now pwdog.service
+	sleep 3
+	sudo systemctl --no-pager --lines=5 status pwdog.service
+	@echo "You were added to the pwdog group: log out and back in once, then plain 'pwdog status' works."
+
+uninstall-service:  ## (sudo) Stop and remove the service; keeps /etc/portwatchdog, logs and the pwdog user
+	-sudo systemctl disable --now pwdog.service
+	sudo rm -f /etc/systemd/system/pwdog.service /usr/local/bin/pwdog
+	sudo systemctl daemon-reload
+	sudo rm -r -f /opt/pwdog/venv
 
 test-bpf: bpf  ## (sudo) Kernel integration tests in private network namespaces
 	sudo $(VPY) -m pytest tests/test_bpf_integration.py -v

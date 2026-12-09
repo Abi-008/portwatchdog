@@ -20,6 +20,10 @@ requires-python = ">=3.12"
 #   be more attack surface, not less.
 dependencies = ["maxminddb>=2.5"]
 
+# One operator command (Phase 10): `pwdog status`, `pwdog logs ...`, `pwdog run`.
+[project.scripts]
+pwdog = "pwdog.cli:main"
+
 [project.optional-dependencies]
 # mmdb-writer builds tiny GeoIP databases for the tests.
 dev = ["pytest>=8", "ruff>=0.6", "mmdb-writer>=0.2"]

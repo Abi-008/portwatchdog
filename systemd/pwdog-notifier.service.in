@@ -1,7 +1,8 @@
 # PortWatchdog desktop notifier: a systemd *user* service (Phase 7, ADR-0018).
 # Runs as you, inside your desktop session, so it uses the session's own
 # D-Bus to pop up alerts. Installed by `make install-notifier` (no sudo),
-# which fills in @REPO@.
+# which fills in @REPO@ and @CONFIG@ (the service config
+# /etc/portwatchdog/config.json once `make install-service` has run).
 [Unit]
 Description=PortWatchdog desktop notifier
 PartOf=graphical-session.target
@@ -9,7 +10,7 @@ After=graphical-session.target
 
 [Service]
 WorkingDirectory=@REPO@
-ExecStart=@REPO@/.venv/bin/python -m pwdog.notifier --config @REPO@/config/config.json
+ExecStart=@REPO@/.venv/bin/python -m pwdog.notifier --config @CONFIG@
 Restart=on-failure
 RestartSec=5
 # It only reads a local database and talks to the session bus and sound

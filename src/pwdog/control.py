@@ -212,6 +212,7 @@ class ControlServer:
         read_uids: tuple[int, ...] = (),
         max_clients: int = 16,
         audit: Callable[[dict[str, Any]], None] | None = None,
+        start: bool = True,
     ) -> None:
         self.path = path
         self.admins = {0, os.geteuid(), *admin_uids}
@@ -233,7 +234,15 @@ class ControlServer:
         self.sock.listen(16)
         self.sock.setblocking(False)
         self._thread = threading.Thread(target=self._serve, name="pwdog-control", daemon=True)
-        self._thread.start()
+        if start:
+            self._thread.start()
+
+    def start(self) -> None:
+        """Start answering. The sensor binds first (to claim the socket) but
+        starts the thread only after dropping capabilities: they are per
+        thread, and a thread started earlier would keep them (ADR-0021)."""
+        if not self._thread.is_alive():
+            self._thread.start()
 
     def role(self, uid: int) -> str | None:
         if uid in self.admins:
@@ -364,7 +373,8 @@ class ControlServer:
 
     def close(self) -> None:
         self._stop.set()
-        self._thread.join(timeout=2)
+        if self._thread.is_alive():
+            self._thread.join(timeout=2)
         self.sock.close()
         try:
             os.unlink(self.path)
