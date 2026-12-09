@@ -109,3 +109,15 @@ rules, re-alerts, closed-port evidence, bounds), kernel tests in
 unreachable reported with the quoted ports, IPv6, 30 answered lookups and 5
 late answers produce no event, a UDP scan in `enforce` mode alerts and
 blocks nothing), and the lab `udp` harness suite.
+
+## Lab result (2026-12-10, pwdog-dev, head 9169bc9)
+
+- UDP suite: 15/15 (8 attacks, 6 benign, 0 stray), first alert 0.2-0.6 s
+  (T2: 4.5 s, nmap spaces probes 0.4 s), `-T1` caught as `udp_slow_scan`
+  at 135.2 s. `notes/harness/results-udp.md`.
+- Full regression with UDP (`--suite all`): 85/85, 69/69 attacks, 0 of 12
+  benign alerted, 0 stray. `notes/harness/results-full-udp.md`.
+- Overhead over the 29-minute run: sensor 0.5 % CPU, 37 MB RSS, 557 UDP
+  events, 130 port-unreachables, `ringbuf_full` 0. Service still holds 0
+  capabilities and refuses IP sockets. The one `would_block` (Kali) came
+  from its verified TCP app-layer evidence only, never from UDP.

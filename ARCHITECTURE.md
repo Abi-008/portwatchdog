@@ -553,4 +553,7 @@ Each row is a deliberate deviation from the original architecture, with the reas
   produce nothing, a UDP scan in enforce mode alerts and blocks nothing.
   Harness: suite `udp`, `local --udp-peer`; the old UDP INFO rows
   (`udp`, `hp_udp`) are scored now.
+- **Results.** Lab: UDP suite 15/15, full regression 85/85, 0 false
+  positives, median 0.2 s, `-T1` at 135 s, `ringbuf_full` 0
+  (`notes/harness/results-udp.md`, `results-full-udp.md`).
 

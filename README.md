@@ -23,7 +23,7 @@ is about closing that hole without losing detection.
 | | |
 |---|---|
 | Detection | 6 TCP scan types × Nmap T1-T5, UDP scans T1-T5, decoys, fragments, padding, bad checksums, DNS AXFR/ANY/version, HTTP scanner UA, recon paths, directory sweeps, spoofed client headers |
-| Lab results | 71 scored scenarios, 61 of them attacks. The full run passed 70; the one miss was a real bug (a reused source port hid a request), now fixed and passing on re-run. **0 false positives** in 7 benign traffic scenarios ([results](notes/harness/results.md)) |
+| Lab results | 85 scored scenarios, 69 of them attacks; the latest full run (with UDP) passed **85/85** with **0 false positives** in 12 benign traffic scenarios ([results](notes/harness/results-full-udp.md)). The first full run, before UDP, passed 70 of 71; the one miss was a real bug (a reused source port hid a request), fixed since ([results](notes/harness/results.md)) |
 | Speed | Median 0.1 s to first alert. `-T1` "sneaky" scans are caught in 135 s by a separate hour-long ledger |
 | Cost | 0.1-0.2 % CPU, 35 MB RSS, **0 dropped events** over 106k packets of lab traffic |
 | Privilege | Runs as user `pwdog`. After start-up **no process holds any capability**, and the service has **no network access** at all (v1: root + kernel module) |
