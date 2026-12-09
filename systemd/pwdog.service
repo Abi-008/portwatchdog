@@ -1,0 +1,73 @@
+# PortWatchdog sensor as a system service (Phase 10, ADR-0021).
+# Installed by `sudo make install-service`; see docs/SETUP.md.
+#
+# Privilege model, from most to least privileged moment:
+#   1. systemd starts the sensor as the unprivileged `pwdog` user with
+#      exactly CAP_BPF, CAP_NET_ADMIN and CAP_PERFMON as ambient
+#      capabilities (ADR-0010: no CAP_NET_RAW, no CAP_SYS_ADMIN, no root).
+#   2. The sensor starts the loader, which keeps those three (it already
+#      holds them, so NoNewPrivileges allows it), attaches XDP and the
+#      tracepoint, then drops every capability and sets no_new_privs.
+#   3. The sensor drops its own capabilities before starting any thread.
+#   From then on nothing in the service holds a capability; the attached
+#   programs and maps keep working through their open file descriptors.
+[Unit]
+Description=PortWatchdog reconnaissance detector (eBPF/XDP sensor)
+Documentation=https://github.com/Abi-008/portwatchdog/blob/main/docs/SETUP.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=pwdog
+Group=pwdog
+ExecStart=/opt/pwdog/venv/bin/python -m pwdog.sensor --config /etc/portwatchdog/config.json --alerts-only
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+# The sensor fails open: if it stops, XDP detaches and traffic flows.
+TimeoutStopSec=15
+
+# Directories systemd creates and owns for the pwdog user, group-readable
+# so members of `pwdog` can use `pwdog status` and read the logs.
+WorkingDirectory=/var/lib/pwdog
+StateDirectory=pwdog
+StateDirectoryMode=0750
+LogsDirectory=pwdog
+LogsDirectoryMode=0750
+RuntimeDirectory=pwdog
+RuntimeDirectoryMode=0750
+UMask=0027
+
+# Capabilities: these three and nothing else, ever.
+CapabilityBoundingSet=CAP_BPF CAP_NET_ADMIN CAP_PERFMON
+AmbientCapabilities=CAP_BPF CAP_NET_ADMIN CAP_PERFMON
+NoNewPrivileges=yes
+
+# Sandbox. Everything the sensor writes is under the three directories above.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+# Netlink attaches XDP; AF_UNIX is the control socket; AF_INET/6 only for
+# reading interface addresses. The sensor never opens network connections.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service bpf
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

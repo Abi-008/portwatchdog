@@ -6,8 +6,8 @@
       "expect": [
         "slow_scan"
       ],
-      "start": 1796798498.128688,
-      "end": 1796798708.9412751,
+      "start": 1796805559.6036255,
+      "end": 1796805770.4363484,
       "rc": 0,
       "what": "sneaky-timed SYN scan (-T1): 12 ports, one every 15 s, about 3 minutes"
     },
@@ -17,8 +17,8 @@
         "syn_scan",
         "tiny_fragment"
       ],
-      "start": 1796798711.9415739,
-      "end": 1796798712.6698468,
+      "start": 1796805773.4366019,
+      "end": 1796805774.2463586,
       "rc": 0,
       "what": "SYN scan hidden in 8-byte fragments (-f), 100 ports"
     },
@@ -27,8 +27,8 @@
       "expect": [
         "fragment_overlap"
       ],
-      "start": 1796798715.6701248,
-      "end": 1796798716.3493726,
+      "start": 1796805777.2465265,
+      "end": 1796805777.9334292,
       "rc": 0,
       "what": "3 datagrams whose fragments overlap (RFC 3128 evasion)"
     },
@@ -37,8 +37,8 @@
       "expect": [
         "syn_scan"
       ],
-      "start": 1796798719.349574,
-      "end": 1796798720.053447,
+      "start": 1796805780.9336338,
+      "end": 1796805781.6128604,
       "rc": 0,
       "what": "half-open SYN scan, 100 ports"
     },
@@ -47,8 +47,8 @@
       "expect": [
         "fin_scan"
       ],
-      "start": 1796798723.0536528,
-      "end": 1796798723.7405155,
+      "start": 1796805784.6130836,
+      "end": 1796805785.3261738,
       "rc": 0,
       "what": "FIN scan, 100 ports"
     },
@@ -57,8 +57,8 @@
       "expect": [
         "null_scan"
       ],
-      "start": 1796798726.7406664,
-      "end": 1796798727.4290729,
+      "start": 1796805788.3264866,
+      "end": 1796805789.0087574,
       "rc": 0,
       "what": "NULL scan (no flags), 100 ports"
     },
@@ -67,8 +67,8 @@
       "expect": [
         "xmas_scan"
       ],
-      "start": 1796798730.429279,
-      "end": 1796798731.134093,
+      "start": 1796805792.0089781,
+      "end": 1796805792.7083883,
       "rc": 0,
       "what": "Xmas scan (FIN+PSH+URG), 100 ports"
     },
@@ -77,8 +77,8 @@
       "expect": [
         "ack_scan"
       ],
-      "start": 1796798734.134336,
-      "end": 1796798734.8454878,
+      "start": 1796805795.7086163,
+      "end": 1796805796.404802,
       "rc": 0,
       "what": "ACK scan (firewall mapping), 100 ports"
     },
@@ -87,8 +87,8 @@
       "expect": [
         "maimon_scan"
       ],
-      "start": 1796798737.845664,
-      "end": 1796798738.5374246,
+      "start": 1796805799.4050534,
+      "end": 1796805800.1280205,
       "rc": 0,
       "what": "Maimon scan (FIN+ACK), 100 ports"
     },
@@ -97,8 +97,8 @@
       "expect": [
         "syn_scan"
       ],
-      "start": 1796798741.537571,
-      "end": 1796798742.2091038,
+      "start": 1796805803.128333,
+      "end": 1796805803.8344371,
       "rc": 0,
       "what": "full-connect scan, 300 ports (re-alerts: doubled since the SYN scan)"
     },
@@ -107,8 +107,8 @@
       "expect": [
         "invalid_flags"
       ],
-      "start": 1796798745.2093241,
-      "end": 1796798745.2870028,
+      "start": 1796805806.8346846,
+      "end": 1796805806.8997667,
       "rc": 0,
       "what": "one SYN+FIN packet: a flag combination no TCP stack sends"
     },
@@ -117,8 +117,8 @@
       "expect": [
         "dns_zone_transfer"
       ],
-      "start": 1796798748.2872634,
-      "end": 1796798748.3042207,
+      "start": 1796805809.8999403,
+      "end": 1796805809.9932594,
       "rc": 0,
       "what": "DNS zone transfer attempt (AXFR)"
     },
@@ -127,8 +127,8 @@
       "expect": [
         "dns_any_query"
       ],
-      "start": 1796798751.3044834,
-      "end": 1796798751.3165028,
+      "start": 1796805812.9934227,
+      "end": 1796805813.0321782,
       "rc": 0,
       "what": "DNS ANY query"
     },
@@ -137,8 +137,8 @@
       "expect": [
         "dns_version_probe"
       ],
-      "start": 1796798754.316735,
-      "end": 1796798754.330391,
+      "start": 1796805816.0323408,
+      "end": 1796805816.0468504,
       "rc": 0,
       "what": "DNS server fingerprint (CHAOS TXT version.bind)"
     },
@@ -148,8 +148,8 @@
         "http_path_sweep",
         "http_recon_path"
       ],
-      "start": 1796798757.3306763,
-      "end": 1796798759.4969473,
+      "start": 1796805819.0471911,
+      "end": 1796805821.3157845,
       "rc": 0,
       "what": "dirb: 959-word directory brute force, browser-like User-Agent"
     },
@@ -159,8 +159,8 @@
         "http_path_sweep",
         "http_recon_path"
       ],
-      "start": 1796798762.497098,
-      "end": 1796798787.2072246,
+      "start": 1796805824.3160055,
+      "end": 1796805849.3568392,
       "rc": 0,
       "what": "web vulnerability scanner (Nikto), 30 seconds"
     },
@@ -169,8 +169,8 @@
       "expect": [
         "http_scanner_ua"
       ],
-      "start": 1796798790.2074294,
-      "end": 1796798790.778077,
+      "start": 1796805852.3570085,
+      "end": 1796805852.9599109,
       "rc": 0,
       "what": "Nmap NSE http-title: one request whose User-Agent names Nmap"
     },
@@ -179,16 +179,16 @@
       "expect": [
         "http_spoof_header"
       ],
-      "start": 1796798793.778299,
-      "end": 1796798793.781711,
+      "start": 1796805855.9601183,
+      "end": 1796805855.9746041,
       "rc": 0,
       "what": "one request claiming X-Forwarded-For: 127.0.0.1"
     },
     {
       "name": "benign",
       "expect": [],
-      "start": 1796798796.7818892,
-      "end": 1796798798.8262374,
+      "start": 1796805858.9748342,
+      "end": 1796805861.0190656,
       "rc": 0,
       "what": "20 normal connections to port 8080: must NOT alert"
     }

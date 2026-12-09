@@ -62,6 +62,10 @@ Planned module layout (built phase by phase, not all at once):
 | `scripts/fetch_geoip.sh` | Download DB-IP Lite GeoIP databases (`make geoip`) | 6 |
 | `scripts/dns_listener.py` | Lab DNS server that refuses everything (harness target for AXFR) | 4 |
 | `src/pwdog/gate.py` | Verification-gated enforcement: rules, protected set, TTL escalation, circuit breaker, evidence | 9 |
+| `src/pwdog/privdrop.py` | Sensor drops its own capabilities after the loader attaches (service mode) | 10 |
+| `src/pwdog/cli.py` | `pwdog`: one command for control, logs, profiles, notifier, sensor | 10 |
+| `systemd/pwdog.service` | Hardened system unit, user `pwdog`, ambient caps, `make install-service` | 10 |
+| `scripts/service_config.py` | Makes `/etc/portwatchdog/config.json` from the lab config (paths only) | 10 |
 | `scripts/verify_env.sh` | Environment check behind `make verify` | 0 |
 | `scripts/harness.py` | Scan test harness, run from the attacker VM | 2–3 |
 | `scripts/frag_probe.py` | Overlapping-fragment sender for the harness | 3 |
@@ -98,6 +102,8 @@ Each row is a deliberate deviation from the original architecture, with the reas
 | Config changes need a restart | `reload` / SIGHUP: validated, live for allowlist/mode/log level, the rest reported as restart-needed | No half-applied settings; a bad file never replaces the good one | ADR-0019 |
 | `portwall.c` blocks any detected IP forever via a Netfilter hook | `gate.py` blocks only verified, high-risk, unprotected sources, via the XDP blocklist, with escalating TTLs | Spoofed scans can't trigger blocks; every block expires; no kernel module | ADR-0020 |
 | No way to see why an IP was blocked, or to undo it except by hand | Evidence on every block; `ctl blocks/unblock/unblock_all`; stopping the sensor lifts all | Explainable and reversible enforcement | ADR-0020 |
+| `portwatchdog.service` runs the engine as root | Unit runs as user `pwdog` with 3 ambient caps, NoNewPrivileges and a strict sandbox; loader and sensor both drop to zero capabilities after attach | A compromise of the running service gets no capability and no way to gain one | ADR-0021 |
+| `portwatchdog` CLI is an exec manager running `portwall` commands | `pwdog` CLI with no privilege: socket requests and read-only files; access through the `pwdog` group | No privileged CLI, nothing to inject into | ADR-0021 |
 | Auto-block without limits | Circuit breaker: >20 auto-blocks/minute pauses automation; `alert_only` dry-run reports `would_block` | A mass false positive degrades to alerting instead of cutting the host off | ADR-0020 |
 | Gateway and DNS blockable unless the admin listed them | Default gateway and resolvers auto-protected, plus this host and non-unicast addresses | The worst self-inflicted outage can't happen even with an empty allowlist | ADR-0020 |
 | Runs as root | Exactly `CAP_BPF` + `CAP_NET_ADMIN` + `CAP_PERFMON`; no `CAP_NET_RAW` (XDP needs no raw socket) | Least privilege; fixes v1's "requires root" limitation | ADR-0010 |
@@ -390,3 +396,36 @@ Each row is a deliberate deviation from the original architecture, with the reas
   `blocked_ips.log` and `logs.db`.
 - **Known limits.** Blocks and offence counts don't survive a restart (fail
   open). A scanner that never completes a handshake is never blocked.
+
+### Phase 10: service and CLI (`systemd/pwdog.service`, `src/pwdog/privdrop.py`, `src/pwdog/cli.py`)
+
+- **Purpose.** Run the sensor at boot as a service with the least privilege
+  the kernel allows, and give operators one command.
+- **Design (ADR-0021).** systemd starts the sensor as user `pwdog` with
+  CAP_BPF, CAP_NET_ADMIN and CAP_PERFMON as ambient capabilities, under
+  NoNewPrivileges. The loader inherits them; no_new_privs allows that
+  because nothing is gained. The loader attaches and drops all, as before.
+  The sensor then drops all of its own capabilities before starting any
+  thread, since capabilities are per thread, and proves the drop from
+  /proc. Code is root-owned in /opt, the config is root:pwdog 0640 in
+  /etc/portwatchdog, and logs and the socket are in 0750 systemd
+  directories. `pwdog` dispatches to ctl/logs/profiles/notifier/sensor.
+- **Security notes.** No capability is held by any service process after
+  start-up. A failed drop stops the sensor. The service can't modify its
+  code or config. The syscall filter, address-family limits and W^X
+  memory are enforced. The CLI needs no privilege, and group membership
+  gates the socket and logs.
+- **Tests.** `tests/test_privdrop.py`: parsing; drop leaves nothing and
+  sets no_new_privs; refuses in a threaded process. `tests/test_cli.py`:
+  config resolution, dispatch, the service config generator, unit file
+  capabilities and directories. 2 kernel tests run the sensor exactly
+  like the unit (setpriv: uid 65534, ambient caps, bounding set, no_new_privs,
+  file-capped loader in a netns):
+  - with ambient caps it detects scans and answers the socket, and both
+    processes end with zero capabilities;
+  - without them the loader can't load BPF and the sensor exits.
+  A group member reads a live WAL logs.db read-only (checked by hand).
+- **Logging.** The `started` event records `capabilities_dropped` and `uid`.
+- **Known limits.** Install needs sudo once. Group membership needs a
+  re-login. The service and `make run` can't run at the same time.
+

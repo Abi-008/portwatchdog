@@ -385,3 +385,41 @@ def test_status_text_shows_enforcement() -> None:
     paused = ctl._status(_status_reply(blocks_active=0, enforcement=enf | {"paused": True}))
     assert "PAUSED (ctl resume)" in paused
     assert "enforcement" not in ctl._status(_status_reply())  # older sensor: no line
+
+
+@pytest.mark.parametrize("alerts_only", [False, True])
+def test_alerts_only_keeps_per_connection_records_off_stdout(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    alerts_only: bool,
+) -> None:
+    """Lab finding (Phase 10): the service runs --alerts-only and its stdout is
+    the journal, yet every inbound TCP connection printed a `verified` line
+    (9981 of 10041 journal lines in one harness run). A connection flood would
+    hit journald's rate limit and drop the alert lines with it."""
+    from pwdog import privdrop, sensor
+
+    # In-process run: as root, the sensor would drop the capabilities of the
+    # whole pytest process (ADR-0021) and later tests would run powerless.
+    monkeypatch.setattr(privdrop, "holds_any", lambda sets=None: False)
+    fake_loader = tmp_path / "pwdog-loader"
+    fake_loader.write_text(
+        "#!/bin/sh\n"
+        'echo \'{"kind":"ready","mode":"native","ifindex":1}\'\n'
+        'echo \'{"kind":"verified","ts_ns":1000,"src":"127.0.0.1","sport":40000,'
+        '"dst":"127.0.0.1","dport":8080}\'\n'
+        "sleep 1\n"
+    )
+    fake_loader.chmod(0o755)
+    cfg = json.loads(Path("config/config.json").read_text())
+    cfg["interface"] = "lo"
+    cfg["control"]["enabled"] = False
+    cfg["logging"]["dir"] = str(tmp_path / "logs")
+    cfg["profiler"]["enabled"] = False
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(json.dumps(cfg))
+    sensor.run(cfg_path, fake_loader, packets=not alerts_only)
+    events = [json.loads(line)["event"] for line in capsys.readouterr().out.splitlines()]
+    assert "started" in events
+    assert ("verified" in events) is not alerts_only

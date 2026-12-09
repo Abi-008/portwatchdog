@@ -20,6 +20,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -670,3 +671,120 @@ def test_enforce_never_blocks_spoofable_or_allowlisted_sources(
         sensor.communicate(timeout=10)
         server.kill()
         server.wait()
+
+
+# ------------------------------------------------- Phase 10: the service's privilege model
+
+NOBODY = 65534
+CAPS = "bpf,net_admin,perfmon"
+
+
+def _caps_of(pid: int) -> dict[str, int]:
+    out = {}
+    for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+        name, _, value = line.partition(":")
+        if name in ("CapInh", "CapPrm", "CapEff", "CapAmb", "NoNewPrivs"):
+            out[name] = int(value.strip(), 16) if name != "NoNewPrivs" else int(value)
+    return out
+
+
+def _service_like(base: Path, ambient: bool) -> tuple[Any, Path]:
+    """Start the sensor the way systemd/pwdog.service does: an unprivileged
+    uid, NoNewPrivileges, bounding set of three, and (if `ambient`) those
+    three as ambient capabilities. The loader is a root-owned copy with the
+    same file capabilities `make install-service` gives it."""
+    base.chmod(0o755)
+    libexec = base / "libexec"
+    libexec.mkdir(mode=0o755)
+    loader = libexec / "pwdog-loader"
+    shutil.copy(LOADER, loader)
+    os.chown(loader, 0, NOBODY)
+    loader.chmod(0o750)
+    sh("setcap", "cap_bpf,cap_net_admin,cap_perfmon=ep", str(loader))
+    state = base / "state"
+    state.mkdir(mode=0o750)
+    os.chown(state, NOBODY, NOBODY)
+    cfg = base / "config.json"
+    sock = str(state / "run" / "pwdog.sock")
+    cfg.write_text(json.dumps({"version": 1, "interface": "vs0",
+                               "logging": {"dir": str(state / "logs")},
+                               "control": {"socket": sock}}))  # fmt: skip
+    cfg.chmod(0o644)
+    caps = ["--inh-caps", f"-all,+{CAPS.replace(',', ',+')}"]
+    if ambient:
+        caps += ["--ambient-caps", f"-all,+{CAPS.replace(',', ',+')}"]
+    sensor = subprocess.Popen(
+        ["ip", "netns", "exec", NS_S, "setpriv", f"--reuid={NOBODY}", f"--regid={NOBODY}",
+         "--clear-groups", *caps, "--bounding-set", f"-all,+{CAPS.replace(',', ',+')}",
+         "--no-new-privs", sys.executable, "-m", "pwdog.sensor", "--config", str(cfg),
+         "--loader", str(loader), "--alerts-only"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=state,
+    )  # fmt: skip
+    time.sleep(2.0)
+    return sensor, state / "run" / "pwdog.sock"
+
+
+@pytest.fixture
+def svc_dir() -> Iterator[Path]:
+    """Traversable by the service uid (pytest's tmp_path is under a 0700 dir)."""
+    d = Path(tempfile.mkdtemp(prefix="pwdog-svc-", dir="/tmp"))
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def _children(pid: int) -> list[int]:
+    kids = Path(f"/proc/{pid}/task/{pid}/children").read_text().split()
+    return [int(k) for k in kids]
+
+
+def test_service_privilege_model_ends_with_no_capabilities_anywhere(
+    lab: dict[str, str], svc_dir: Path
+) -> None:
+    """ADR-0021 end to end: ambient caps reach the loader under no_new_privs,
+    XDP attaches, then the loader AND the sensor hold nothing, and detection
+    and the control socket still work."""
+    from pwdog.control import request
+
+    sensor, sock = _service_like(svc_dir, ambient=True)
+    try:
+        assert sensor.poll() is None, sensor.communicate(timeout=5)
+        sensor_pid = sensor.pid  # `ip netns exec` and setpriv exec in place
+        (loader_pid,) = _children(sensor_pid)
+        for pid in (sensor_pid, loader_pid):
+            got = _caps_of(pid)
+            assert got == {"CapInh": got["CapInh"], "CapPrm": 0, "CapEff": 0, "CapAmb": 0,
+                           "NoNewPrivs": 1}, (pid, got)  # fmt: skip
+        assert threading_count(sensor_pid) == 2  # main + control thread, started after the drop
+        for port in range(3000, 3012):
+            send(lab, "0x29", port)
+        time.sleep(1.0)
+        status = request(sock, "status")["data"]  # root is always admin
+        assert status["alerts"] >= 1
+    finally:
+        sensor.terminate()
+        out, err = sensor.communicate(timeout=10)
+    records = [json.loads(x) for x in out.splitlines() if x.startswith("{")]
+    (started,) = [r for r in records if r.get("event") == "started"]
+    assert started["capabilities_dropped"] is True and started["uid"] == NOBODY, err
+    assert any(r.get("type") == "xmas_scan" for r in records), out + err
+
+
+def test_without_ambient_caps_no_new_privs_keeps_the_loader_powerless(
+    lab: dict[str, str], svc_dir: Path
+) -> None:
+    """Why the unit needs AmbientCapabilities: under NoNewPrivileges the
+    kernel won't grant the loader's file capabilities, so it can't attach.
+    The sensor reports that and exits instead of running blind."""
+    sensor, _ = _service_like(svc_dir, ambient=False)
+    try:
+        code = sensor.wait(timeout=15)
+    finally:
+        if sensor.poll() is None:
+            sensor.kill()
+        out, err = sensor.communicate(timeout=10)
+    assert code != 0, out
+    assert "loader" in err.lower(), err
+
+
+def threading_count(pid: int) -> int:
+    return len(list(Path(f"/proc/{pid}/task").iterdir()))

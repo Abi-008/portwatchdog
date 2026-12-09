@@ -17,6 +17,7 @@ import dataclasses
 import fcntl
 import ipaddress
 import json
+import os
 import signal
 import socket
 import struct
@@ -25,7 +26,7 @@ import time
 from pathlib import Path
 from types import FrameType
 
-from pwdog import __version__
+from pwdog import __version__, privdrop
 from pwdog.app_detector import AppDetector
 from pwdog.config_manager import DEFAULT_PATH, Config, ConfigError, ConfigManager
 from pwdog.control import ControlError, ControlServer, Request
@@ -102,6 +103,12 @@ def emit(record: dict[str, object]) -> None:
     """Print one record as a JSON line, and persist it through the logger (Phase 5)."""
     sys.stdout.write(json.dumps(record, separators=(",", ":")) + "\n")
     sys.stdout.flush()
+    if _event_log is not None:
+        _event_log.write(record)
+
+
+def log_only(record: dict[str, object]) -> None:
+    """Persist through the logger without printing (high-volume records)."""
     if _event_log is not None:
         _event_log.write(record)
 
@@ -292,6 +299,7 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
                 read_uids=cfg.control.read_uids,
                 max_clients=cfg.control.max_clients,
                 audit=emit,
+                start=False,  # started after the capability drop below
             )
         except (ControlError, OSError) as exc:
             # Fail closed, like the log: an unanswerable or hijackable control
@@ -314,6 +322,23 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
         if control is not None:
             control.close()  # don't leave a socket nobody answers
         return 1
+
+    # As a systemd service the sensor holds the loader's three capabilities
+    # (ambient, only to hand them over; ADR-0021). The loader has attached
+    # and dropped its own by now (it answered "ready"), so drop ours before
+    # any thread starts. Run by hand the sensor holds none: nothing to do.
+    dropped: dict[str, int] | None = None
+    if privdrop.holds_any():
+        try:
+            dropped = privdrop.drop_all()
+        except privdrop.PrivDropError as exc:
+            print(f"pwdog: refusing to run with capabilities: {exc}", file=sys.stderr)
+            loader.close()
+            if control is not None:
+                control.close()
+            return 1
+    if control is not None:
+        control.start()
 
     protected = set(local)
     if cfg.enforcement.protect_gateway_and_dns:
@@ -338,6 +363,8 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
             "profiles": len(profiler.profiles),
             "geoip": geoip.source,
             "protected": sorted(str(a) for a in protected),
+            "capabilities_dropped": dropped is not None,
+            "uid": os.geteuid(),
         }
     )
     for warning in warnings:
@@ -495,16 +522,24 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
                     if newly is not None:  # a high-risk source just proved its address
                         for decision in gate.consider(newly, time.time()):
                             emit(decision)
-                    emit(
-                        {
-                            "event": "verified",
-                            "ts": round(ev.ts, 6),
-                            "src": str(ev.src),
-                            "sport": ev.sport,
-                            "dst": str(ev.dst),
-                            "dport": ev.dport,
-                        }
-                    )
+                    verified = {
+                        "event": "verified",
+                        "ts": round(ev.ts, 6),
+                        "src": str(ev.src),
+                        "sport": ev.sport,
+                        "dst": str(ev.dst),
+                        "dport": ev.dport,
+                    }
+                    # One per inbound connection: per-connection traffic, like
+                    # packets. With --alerts-only (the service) keep it off
+                    # stdout = the journal, where a connection flood would hit
+                    # journald's rate limit and drop the alert lines with it
+                    # (Phase 10 lab finding). The logger still files it under
+                    # `network` (kept only with logging.raw_events).
+                    if packets:
+                        emit(verified)
+                    else:
+                        log_only(verified)
                 elif isinstance(ev, LocalEvent):
                     if ev.local not in local:
                         continue

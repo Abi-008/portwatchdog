@@ -119,6 +119,9 @@ Two rules that keep the lab safe: **aim scans only at 10.10.10.10**, and
 | `make geoip` | Download the free offline GeoIP databases (monthly) |
 | `make status` | What the running sensor is doing (control socket) |
 | `pwdog.ctl blocks` · `unblock <ip>` · `unblock --all` | Active blocks · lift one · lift all (enforce mode) |
+| `make install-service` · `make uninstall-service` | Run the sensor as a boot-time service · remove it |
+| `pwdog status` · `pwdog logs stats` · `pwdog blocks` | The one command once the service is installed (`pwdog help`) |
+| `sudo systemctl restart pwdog` · `journalctl -u pwdog -f` | Restart the service · follow its output |
 | `make notify` · `make install-notifier` | Desktop pop-ups in this terminal · start them with every login |
 | `sudo python3 scripts/harness.py run --target 10.10.10.10` | (Kali) Run the scan scenarios |
 | `getcap /usr/local/libexec/pwdog/pwdog-loader` | Show the loader's capabilities |
@@ -732,6 +735,64 @@ addresses it will never block under `protected`.
 | An attacker isn't blocked although it's high risk | It never completed a handshake (identity `unverified`), so its address may be forged: by design it is only alerted on |
 | You blocked yourself | From the pwdog-dev console: `ctl unblock --all`, or stop the sensor |
 
+## Run PortWatchdog as a service (systemd)
+
+**Why.** `make run` stops when you close the terminal. As a service the
+sensor starts at boot, restarts if it crashes, and runs locked down. It
+runs as its own user `pwdog` instead of you or root, it holds no
+capabilities once it has started, and it can't change its own code or
+config (ADR-0021). You then operate it with one command, `pwdog`, from any
+directory.
+
+**Steps** (on pwdog-dev, in `~/code/portwatchdog`, with the branch merged and pulled):
+
+    make install-service
+
+It asks for your sudo password once. What it does:
+- builds the loader;
+- creates the system user and group `pwdog` and adds you to the group;
+- installs the code into `/opt/pwdog`;
+- writes `/etc/portwatchdog/config.json` from your `config/config.json`.
+  It keeps your tuning and only moves the paths. An existing file is never
+  overwritten.
+- copies the GeoIP files;
+- enables and starts `pwdog.service`.
+
+Then **log out and back in once**, so your new `pwdog` group applies.
+Until then, put `sudo` in front.
+
+    pwdog status
+    pwdog top
+    pwdog logs stats
+    pwdog profiles list
+    sudo systemctl status pwdog
+    journalctl -u pwdog -f
+
+To change settings, edit `/etc/portwatchdog/config.json` (`sudoedit`), then
+run `pwdog reload`, or `sudo systemctl restart pwdog` for settings that
+need a restart. Before using `make run` again, stop the service with
+`sudo systemctl stop pwdog`. Both can't attach to the network card at once.
+
+If the desktop pop-ups are installed, run `make install-notifier` again so
+that they follow the service's logs in `/var/log/pwdog`.
+
+To remove the service: `make uninstall-service`. This keeps the config, the
+logs and the `pwdog` user.
+
+**You should see** `active (running)` from systemctl. In the journal, the
+`started` line shows `"capabilities_dropped": true` and the pwdog uid.
+These commands should all print zeros:
+
+    grep Cap /proc/$(systemctl show -p MainPID --value pwdog)/status
+
+| You see | Fix |
+|---|---|
+| `pwdog-ctl: no sensor is running` / `Permission denied` on the socket | Log out and in again (group), or use `sudo pwdog status` |
+| Service fails, journal says `loader ... Operation not permitted` | The unit lost its `AmbientCapabilities`; reinstall with `make install-service` |
+| `EBUSY` / XDP attach fails | `make run` or another sensor is attached: stop it |
+| Journal says `refusing to run with capabilities` | The capability drop failed; report it, don't remove the check |
+| `invalid configuration` | `sudo pwdog --config /etc/portwatchdog/config.json reload` shows the problem; fix with `sudoedit` |
+
 ## Coming setups
 
 Each lands here as its own section when its phase starts.
@@ -751,5 +812,5 @@ Each lands here as its own section when its phase starts.
 | Build and run the sensor | Added 2026-12-08 | `make bpf`, `make install-loader` (capabilities instead of root), `make run`, `make test-bpf` |
 | Test harness | Phase 2 | Running scans from Kali and reading results |
 | VPS sensor | End of Phase 1 | Small cloud server, SSH lockdown, capture-only sensor |
-| systemd service | Phase 10 | Running PortWatchdog as a service |
+| Run PortWatchdog as a service | Added 2026-12-09 | `make install-service`, `pwdog` command, `/etc/portwatchdog`, journal, uninstall |
 | Vagrant | After the cut | One-command lab for strangers |
