@@ -28,6 +28,11 @@ Suites (Phase 11 test matrix; `core` is the Phase 2-9 regression set):
   hping    hand-made probes with hping3 (spoofed): flag sets, ECN SYNs,
            same-port repeats, ICMP and UDP (INFO).
   core     the 19 Phase 2-9 scenarios from Kali's own address.
+  udp      UDP scans (ADR-0024): nmap -sU at T1-T5, --top-ports, under the
+           threshold; and benign UDP from Kali's own address (a few
+           services, a DNS burst from random ports, mDNS, broadcasts) that
+           must stay silent. With `local --udp-peer`, pwdog-dev itself sends
+           lookups that are answered (replies must not count as probes).
 
 Each scenario records its window and its source addresses. `score` takes
 the alerts from those sources inside the window: an attack passes when it
@@ -64,7 +69,7 @@ SKEW = 2.0  # seconds of clock difference tolerated between the VMs
 GAP = 3.0  # quiet seconds between scenarios
 BENIGN_PORT = 8080
 DNS_PORT = 8053  # scripts/dns_listener.py on the target
-SUITES = ("benign", "matrix", "evasion", "hping", "core")
+SUITES = ("benign", "matrix", "evasion", "hping", "core", "udp")
 HERE = Path(__file__).resolve().parent
 
 
@@ -79,6 +84,7 @@ class Scenario:
     info: bool = False  # coverage probe: record what fires, don't pass/fail
     parallel: bool = False  # runs alongside the neighbouring parallel scenarios
     pause: float = GAP  # quiet seconds before and after (detector windows)
+    benign: bool = False  # ordinary traffic: counted in the false-positive line
 
 
 def nmap(flag: str, *extra: str) -> tuple[str, ...]:
@@ -141,8 +147,8 @@ EVASION = (
     Scenario("under", (), nmap("-sS", "-p", "2001-2009"),
              "SYN scan of 9 ports: one under the threshold, silent by design", "evasion",
              spoof=1),
-    Scenario("udp", (), nmap("-sU", "-p", "2001-2020"),
-             "UDP scan: not covered by v2 (TCP only)", "evasion", spoof=1, info=True),
+    Scenario("udp", ("udp_scan",), nmap("-sU", "-p", "2001-2020"),
+             "UDP scan, 20 ports (ADR-0024; was a gap until then)", "evasion", spoof=1),
     Scenario("sctp", (), nmap("-sY", "-p", "2001-2020"),
              "SCTP INIT scan: not covered", "evasion", spoof=1, info=True),
     Scenario("ipproto", (), nmap("-sO", "-p", "1-20"),
@@ -169,9 +175,9 @@ HPING = (
              "5 SYNs to one port (a retrying client): silent", "hping", spoof=1),
     Scenario("hp_icmp", (), hping("-1", "-c", "5"),
              "ICMP echo: host discovery, not covered", "hping", spoof=1, info=True),
-    Scenario("hp_udp", (), hping("--udp", "-p", "++2001", "-c", "20", "-i", "u20000"),
-             "20 UDP datagrams to consecutive ports: not covered", "hping", spoof=1,
-             info=True),
+    Scenario("hp_udp", ("udp_scan",),
+             hping("--udp", "-p", "++2001", "-c", "20", "-i", "u20000"),
+             "20 empty UDP datagrams to consecutive ports (ADR-0024)", "hping", spoof=1),
 )
 
 BENIGN = (
@@ -252,7 +258,34 @@ CORE = (
     Scenario("benign", (), (), f"20 normal connections to port {BENIGN_PORT}: must NOT alert"),
 )
 
-SCENARIOS = BENIGN + matrix() + EVASION + HPING + CORE
+UDP = (
+    # T1 first, alone: one probe every 15 s, 12 ports, about 3 minutes. Only
+    # the hour-long UDP ledger can see it.
+    Scenario("udp_T1", ("udp_slow_scan",), nmap("-sU", "-T1", "-p", "2001-2012"),
+             "UDP scan -T1 (sneaky, 15 s apart), 12 ports", "udp", spoof=1),
+    *(Scenario(f"udp_{t}", ("udp_scan",), nmap("-sU", f"-{t}", "-p", "2001-2020"),
+               f"UDP scan -{t}, 20 ports", "udp", spoof=1) for t in ("T2", "T3", "T4", "T5")),
+    # nmap sends real protocol payloads to ports it knows (53 gets a
+    # version.bind query, which the Phase 4 DNS rules also flag).
+    Scenario("udp_top", ("udp_scan", "dns_version_probe"),
+             nmap("-sU", "--top-ports", "100"),
+             "UDP scan of the 100 most common UDP ports (protocol payloads)", "udp", spoof=1),
+    Scenario("udp_under", (), nmap("-sU", "-p", "2001-2009"),
+             "UDP scan of 9 ports: one under the threshold, silent by design", "udp", spoof=1),
+    Scenario("udp_services", (), (),
+             "a user querying 5 UDP services (DNS, NTP, SNMP, syslog, mDNS) once each",
+             "udp", benign=True),
+    Scenario("udp_dns_burst", (), (),
+             f"200 DNS lookups to {DNS_PORT}, each from a new random source port", "udp",
+             benign=True),
+    Scenario("udp_mdns", (), (), "30 mDNS queries to 224.0.0.251:5353 (multicast)", "udp",
+             benign=True),
+    Scenario("udp_broadcast", (), (),
+             "datagrams to 20 ports of the lab broadcast address (NetBIOS-style chatter)",
+             "udp", benign=True),
+)
+
+SCENARIOS = BENIGN + matrix() + EVASION + HPING + CORE + UDP
 
 # ----------------------------------------------------------------- built-ins
 
@@ -346,8 +379,59 @@ def retry(target: str) -> None:
         time.sleep(1)
 
 
+def _udp_send(target: str, port: int, payload: bytes, broadcast: bool = False) -> None:
+    """Send one datagram from a new socket (so a new random source port) and
+    wait briefly for an answer, like a client."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        if broadcast:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        s.settimeout(0.5)
+        try:
+            s.sendto(payload, (target, port))
+            s.recv(512)
+        except OSError:
+            pass  # closed, filtered or no route: a client would give up and move on
+
+
+NTP_QUERY = b"\x1b" + 47 * b"\0"  # client mode, version 3
+SNMP_GET = bytes.fromhex("302602010104067075626c6963a019020101020100020100"
+                         "300e300c06082b060102010101000500")  # v2c get sysDescr, "public"
+
+
+def udp_services(target: str) -> None:
+    """One request to each of five UDP services, like a user checking a box."""
+    for port, payload in ((DNS_PORT, _dns_query("host1.lab.local", 1, 7)), (123, NTP_QUERY),
+                          (161, SNMP_GET), (514, b"<14>test: hello"),
+                          (5353, _dns_query("lab.local", 1, 0))):  # fmt: skip
+        _udp_send(target, port, payload)
+        time.sleep(1)
+
+
+def udp_dns_burst(target: str) -> None:
+    """What a resolver does: every lookup from a fresh random port."""
+    for i in range(200):
+        _udp_send(target, DNS_PORT, _dns_query(f"h{i}.lab.local", 1, i))
+        time.sleep(0.05)
+
+
+def udp_mdns(target: str) -> None:
+    for i in range(30):
+        _udp_send("224.0.0.251", 5353, _dns_query(f"printer{i % 3}.local", 12, 0))
+        time.sleep(0.2)
+
+
+def udp_broadcast(target: str) -> None:
+    """Broadcasts reach every host on the subnet, the target included."""
+    bcast = str(ipaddress.ip_network(f"{target}/24", strict=False).broadcast_address)
+    for port in range(137, 157):
+        _udp_send(bcast, port, b"\x00" * 50, broadcast=True)
+        time.sleep(0.1)
+
+
 BUILTIN = {"benign": benign, "spoof": spoof, "browse": browse, "visit35": visit35,
-           "health": health, "ports": ports, "dns": dns, "retry": retry}  # fmt: skip
+           "health": health, "ports": ports, "dns": dns, "retry": retry,
+           "udp_services": udp_services, "udp_dns_burst": udp_dns_burst,
+           "udp_mdns": udp_mdns, "udp_broadcast": udp_broadcast}  # fmt: skip
 
 # ----------------------------------------------------------------- run
 
@@ -428,7 +512,8 @@ def _execute(sc: Scenario, plan: Plan, srcs: list[str]) -> dict:
         BUILTIN[sc.name](plan.target)
         rc = 0
     return {"name": sc.name, "suite": sc.suite, "expect": list(sc.expect), "srcs": srcs,
-            "info": sc.info, "start": start, "end": time.time(), "rc": rc, "what": sc.what}
+            "info": sc.info, "benign": sc.benign or sc.suite == "benign", "start": start,
+            "end": time.time(), "rc": rc, "what": sc.what}
 
 
 def run(target: str, out: Path, only: set[str] | None = None,
@@ -500,10 +585,36 @@ LOCAL_SITES = ("https://www.ubuntu.com/", "https://www.debian.org/", "https://ww
                "https://nmap.org/", "https://ebpf.io/")  # fmt: skip
 
 
-def local(out: Path) -> int:
+def udp_lookups(peer: str, port: int = DNS_PORT) -> None:
+    """Like a resolver talking to `peer`: 60 lookups, each from a new random
+    port, each answered; then 10 whose socket is closed before the answer
+    arrives (our kernel answers those with port unreachable). Neither the
+    answers nor our ICMP may count as a scan by `peer` (ADR-0024)."""
+    for i in range(60):
+        _udp_send(peer, port, _dns_query(f"svc{i}.lab.local", 1, i))
+        time.sleep(0.1)
+    for i in range(10):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.sendto(_dns_query(f"late{i}.lab.local", 1, i), (peer, port))
+        time.sleep(0.2)
+
+
+def local(out: Path, udp_peer: str | None = None) -> int:
     """Benign traffic the sensor host starts itself (run ON pwdog-dev): replies
     from the internet must never look like scans (ADR-0012)."""
     start = time.time()
+    scenarios = []
+    if udp_peer is not None:
+        if ipaddress.ip_address(udp_peer) not in LAB_NET:
+            print(f"refusing: {udp_peer} is outside the lab network {LAB_NET}", file=sys.stderr)
+            return 2
+        udp_lookups(udp_peer)
+        scenarios.append({"name": "local_udp_replies", "suite": "udp", "expect": [],
+                          "srcs": [udp_peer], "info": False, "benign": True, "start": start,
+                          "end": time.time(), "rc": 0,
+                          "what": f"pwdog-dev sends 70 lookups to {udp_peer}:{DNS_PORT} from "
+                                  "new ports; 60 answered, 10 answered after the socket closed"})
+        start = time.time()  # fmt: skip
 
     def fetch(url: str) -> None:
         for _ in range(3):
@@ -525,11 +636,12 @@ def local(out: Path) -> int:
             socket.getaddrinfo(name, 443)
         except OSError:
             pass
-    result = {"name": "local_web", "suite": "benign", "expect": [], "srcs": ["*"],
-              "info": False, "start": start, "end": time.time(), "rc": 0,
-              "what": "the sensor host browses 10 sites (30 HTTPS fetches) and resolves names"}
+    scenarios.append({"name": "local_web", "suite": "benign", "expect": [], "srcs": ["*"],
+                      "info": False, "start": start, "end": time.time(), "rc": 0,
+                      "what": "the sensor host browses 10 sites (30 HTTPS fetches) and resolves "
+                              "names"})  # fmt: skip
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({"target": "local", "scenarios": [result]}, indent=2) + "\n")
+    out.write_text(json.dumps({"target": "local", "scenarios": scenarios}, indent=2) + "\n")
     print(f"manifest written to {out}")
     return 0
 
@@ -583,7 +695,7 @@ def score(manifest: Path | list[Path], log: Path) -> int:
                 attacks_ok += ok
                 if first and ok:
                     latencies.append(min(first) - sc["start"])
-            elif sc.get("suite") == "benign":
+            elif sc.get("benign", sc.get("suite") == "benign"):
                 benign_n += 1
                 benign_ok += ok
                 fp_alerts += len(mine)
@@ -627,6 +739,8 @@ def main() -> int:
     r.add_argument("--lab-net", default=str(LAB_NET), help=argparse.SUPPRESS)
     lo = sub.add_parser("local", help="benign traffic from the sensor host (on pwdog-dev)")
     lo.add_argument("--out", type=Path, default=Path("notes/harness/local.json"))
+    lo.add_argument("--udp-peer", help="also send answered UDP lookups to this lab host "
+                    "(run scripts/dns_listener.py --addr <it> there first)")
     s = sub.add_parser("score", help="score a sensor log against run manifests")
     s.add_argument("manifest", type=Path, nargs="+", help="manifest(s), then the sensor log")
     args = ap.parse_args()
@@ -642,7 +756,7 @@ def main() -> int:
         return run(args.target, args.out, only, suites, args.pool,
                    ipaddress.ip_network(args.lab_net))  # fmt: skip
     if args.cmd == "local":
-        return local(args.out)
+        return local(args.out, args.udp_peer)
     if len(args.manifest) < 2:
         ap.error("score needs at least one manifest and the sensor log")
     return score(args.manifest[:-1], args.manifest[-1])

@@ -4,6 +4,8 @@
 
 PortWatchdog watches the Linux host it runs on for port scans and probing:
 - TCP scans of every flag type, at every speed;
+- UDP scans (`nmap -sU`), fast and slow, without mistaking the answers to
+  its own DNS lookups for probes;
 - fragmentation tricks;
 - DNS zone-transfer attempts;
 - web scanners such as Nikto and dirb.
@@ -20,13 +22,13 @@ is about closing that hole without losing detection.
 
 | | |
 |---|---|
-| Detection | 6 TCP scan types × Nmap T1-T5, decoys, fragments, padding, bad checksums, DNS AXFR/ANY/version, HTTP scanner UA, recon paths, directory sweeps, spoofed client headers |
-| Lab results | 71 scored scenarios, 61 of them attacks. The full run passed 70; the one miss was a real bug (a reused source port hid a request), now fixed and passing on re-run. **0 false positives** in 7 benign traffic scenarios ([results](notes/harness/results.md)) |
+| Detection | 6 TCP scan types × Nmap T1-T5, UDP scans T1-T5, decoys, fragments, padding, bad checksums, DNS AXFR/ANY/version, HTTP scanner UA, recon paths, directory sweeps, spoofed client headers |
+| Lab results | 85 scored scenarios, 69 of them attacks; the latest full run (with UDP) passed **85/85** with **0 false positives** in 12 benign traffic scenarios ([results](notes/harness/results-full-udp.md)). The first full run, before UDP, passed 70 of 71; the one miss was a real bug (a reused source port hid a request), fixed since ([results](notes/harness/results.md)) |
 | Speed | Median 0.1 s to first alert. `-T1` "sneaky" scans are caught in 135 s by a separate hour-long ledger |
 | Cost | 0.1-0.2 % CPU, 35 MB RSS, **0 dropped events** over 106k packets of lab traffic |
 | Privilege | Runs as user `pwdog`. After start-up **no process holds any capability**, and the service has **no network access** at all (v1: root + kernel module) |
-| Tests | 455 tests, including 30 that load the real XDP program into network namespaces |
-| Decisions | 23 ADRs, each with the alternatives rejected ([docs/adr](docs/adr/README.md)) |
+| Tests | 487 tests, including 35 that load the real XDP program into network namespaces |
+| Decisions | 24 ADRs, each with the alternatives rejected ([docs/adr](docs/adr/README.md)) |
 
 ## How it works
 
@@ -38,15 +40,18 @@ flowchart LR
         XDP -->|XDP_DROP| X((dropped))
         XDP -->|XDP_PASS| Stack[TCP/IP stack]
         Stack --> TP["tracepoint<br/>inet_sock_set_state"]
+        Stack -->|"our UDP, ICMP<br/>port unreachable"| TCX["TCX egress<br/>(ADR-0024)"]
+        TCX --> UO[(udp_out map)] --> XDP
         BL[(blocklist map<br/>address → expiry)] --> XDP
     end
     XDP -->|events| RB[(ring buffer)]
     TP -->|"handshake completed<br/>(kernel's word)"| RB
+    TCX -->|"port probed + closed"| RB
     subgraph Userspace["Userspace (unprivileged)"]
         RB --> Loader["pwdog-loader (C)<br/>zero capabilities<br/>after attach"]
         Loader -->|JSON lines| Sensor
         subgraph Sensor["sensor (Python)"]
-            FT[flow table] --> Det["detectors<br/>signature · slow · fragment · app"]
+            FT[flow table] --> Det["detectors<br/>signature · slow · fragment · app · udp"]
             Det --> Prof["profiler<br/>threat score + identity"]
             Prof --> Gate{gate}
         end
@@ -176,8 +181,9 @@ and on the sensor run `make score-service` for the scored table.
 
 ## Limits, stated plainly
 
-- **TCP only.** UDP, SCTP, IP-protocol and ICMP scans are not detected.
-  The test matrix lists them as gaps instead of leaving them out.
+- **TCP and UDP only.** SCTP, IP-protocol and ICMP scans are not
+  detected. The test matrix lists them as gaps instead of leaving them out.
+  UDP scans (ADR-0024) raise alerts, never blocks.
 - **Host-based.** It protects the machine it runs on, not a network.
 - **Port scans alone never cause a block**, even from a verified
   address: only recon sent inside real connections does. A scanner that

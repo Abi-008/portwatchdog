@@ -893,6 +893,54 @@ and `pwdog status` has the line
 | `layer 2` shows `CONNECTED` | The kernel or systemd lacks cgroup BPF support; check `systemctl --version` shows `+BPF_FRAMEWORK` |
 | `"ip_sockets_refused":false` | The running unit is the old one: `make install-service` |
 
+## UDP scan detection (ADR-0024)
+
+**Why.** Until this change the sensor only understood TCP, so `nmap -sU`
+went unseen. UDP has no handshake, so one datagram proves nothing; the
+sensor now counts how many different ports each source touches. Two kernel
+programs feed it: the XDP program (what arrives) and a new TCX egress
+program on the same card (what this host sends: its own UDP, so the
+answers to our DNS lookups are not mistaken for probes, and every "ICMP
+port unreachable" our kernel sends back to a prober).
+
+**Steps.** The loader changed, so it has to be installed again (one sudo
+password prompt). On pwdog-dev, in `~/code/portwatchdog`, after pulling:
+
+    make install-service
+
+That rebuilds the BPF programs, installs the new loader and restarts the
+service. Nothing else changes: same three capabilities, same network
+lockdown (TCX attaches through the `bpf()` system call).
+
+**You should see** in `pwdog status` a new line:
+
+    udp: 0 datagrams  0 port-unreachables sent
+
+Then, from Kali:
+
+    sudo nmap -sU -p 2001-2020 10.10.10.10
+
+and within a second the journal (`journalctl -u pwdog -f -o cat`) shows an
+alert with `"type":"udp_scan"`, `"closed_ports"` (ports our kernel answered
+as closed) and `"source_verifiable":false`. UDP alerts never block, even
+in `enforce` mode: a UDP source address can be forged.
+
+To run the whole UDP test suite hands-off (Claude does this over SSH):
+
+    sudo python3 scripts/harness.py run --suite udp --target 10.10.10.10 --out notes/harness/run-udp.json
+
+and on pwdog-dev, with `scripts/dns_listener.py --addr 10.10.10.20` running
+on Kali, the replies-are-not-probes check:
+
+    .venv/bin/python scripts/harness.py local --udp-peer 10.10.10.20 --out notes/harness/local.json
+
+| You see | Fix |
+|---|---|
+| `udp: detection OFF (egress program not attached ...)` | The kernel is older than 6.6 (no TCX) or the loader is the old one: `uname -r`, then `make install-service` |
+| No alert for an nmap `-sU` scan of fewer than 10 ports | By design: 10 distinct ports in 60 s (`detection.udp.port_threshold`) |
+| `udp_traceroute` alerts | Someone ran a traceroute to this host (UDP to ports 33434+). Low severity, informational |
+| nmap -sU takes minutes on Linux targets | Normal: Linux sends at most about one "port unreachable" a second per prober, and nmap slows down to match. Detection doesn't wait for that |
+
 ## Coming setups
 
 Each lands here as its own section when its phase starts.
@@ -907,6 +955,7 @@ Each lands here as its own section when its phase starts.
 | Blocking attackers (enforce mode) | Added 2026-12-09 | `mode: enforce`, `ctl blocks/block/unblock`, rollback |
 | Talk to the running sensor | Added 2026-12-09 | `make status`, `pwdog.ctl top/profile/reload`, SIGHUP |
 | Desktop notifications | Added 2026-12-09 | `make notify`, `make install-notifier` |
+| UDP scan detection | Added 2026-12-09 | `make install-service` (new loader), `udp` line in `pwdog status`, `--suite udp`, `local --udp-peer` |
 | Service network lockdown | Added 2026-12-09 | `IPAddressDeny`, address families, `make check-sandbox` |
 | Attacker profiles and GeoIP | Added 2026-12-09 | `make geoip`, `make profiles`, `pwdog.profiles show` |
 | Scan harness | Added 2026-12-08, Phase 3/4 scenarios and Phase 11 matrix 2026-12-09 | Nineteen scenarios from Kali, DNS listener, `make run-log`, `make score`, hands-off runs over SSH |

@@ -2,7 +2,8 @@
 
 Pipeline: config -> loader (XDP + tracepoint) -> flow table -> detectors ->
 JSONL on stdout. Detectors: signature (Phase 2), slow scan and fragment
-evasion (Phase 3), DNS/HTTP application recon (Phase 4). Every alert updates
+evasion (Phase 3), DNS/HTTP application recon (Phase 4), UDP port scans
+(ADR-0024). Every alert updates
 its source's profile (Phase 6), whose threat score and reputation ride along
 on the alert. The CLI queries the running sensor over a Unix socket (Phase 8,
 `pwdog.control`); SIGHUP or `reload` re-reads the config. Enforcement (gate,
@@ -52,6 +53,8 @@ from pwdog.ingest import (
     LocalEvent,
     PacketEvent,
     PayloadEvent,
+    UdpEvent,
+    UnreachEvent,
     VerifiedEvent,
 )
 from pwdog.logger import EventLog, LogSetupError
@@ -59,6 +62,7 @@ from pwdog.profiler import STORE_NAME, GeoIP, Profiler
 from pwdog.signature_scan_detector import Alert, ProbeType, SignatureScanDetector
 from pwdog.slow_scan_detector import SlowScanDetector
 from pwdog.sockets import existing_connections
+from pwdog.udp_scan_detector import UdpScanDetector
 
 ECE_CWR = 0xC0
 STATS_POLL = 5.0  # seconds between kernel-counter polls
@@ -138,6 +142,8 @@ class Detectors:
         # A separate instance, so forged payloads can't top up a count that a
         # real request then completes.
         self.app_bound = AppDetector(cfg.detection.app)
+        # UDP scans: alert-only by construction, nothing here feeds the gate.
+        self.udp = UdpScanDetector(cfg.detection.udp)
 
     def probe(self, pkt: Packet, ts: float, ttl: int, window: int) -> list[Alert]:
         """One TCP segment, whether XDP parsed it or the fragment tracker rebuilt it."""
@@ -264,7 +270,7 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
 
     live = Live(cfg)
     started_wall, started_mono = time.time(), time.monotonic()
-    counts = {"packets": 0, "alerts": 0}
+    counts = {"packets": 0, "alerts": 0, "udp": 0, "unreach": 0}
     alert_types: dict[str, int] = {}
     loader_stats: dict[str, object] = {}
     # Kernel counters are polled, not fetched by `status`: the loader answers
@@ -376,6 +382,7 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
             "event": "started",
             "iface": cfg.interface,
             "xdp_mode": loader.mode,
+            "egress": loader.egress,
             "mode": cfg.mode,
             "local": sorted(str(a) for a in local),
             "profiles": len(profiler.profiles),
@@ -401,9 +408,12 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
                 "started": round(started_wall, 3),
                 "interface": live.cfg.interface,
                 "xdp_mode": loader.mode,
+                "egress": loader.egress,
                 "mode": live.cfg.mode,
                 "local": sorted(str(a) for a in local),
                 "packets": counts["packets"],
+                "udp_datagrams": counts["udp"],
+                "udp_unreachables": counts["unreach"],
                 "alerts": counts["alerts"],
                 "alert_types": dict(sorted(alert_types.items())),
                 "flows": len(table),
@@ -540,6 +550,49 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
                             if prof is not None:
                                 for decision in gate.consider(prof, bound_wall):
                                     emit(decision | {"wall": round(bound_wall, 3)})
+                elif isinstance(ev, UdpEvent):
+                    # Only datagrams addressed to one of OUR unicast addresses:
+                    # multicast and broadcast (mDNS, SSDP, NetBIOS, DHCP) are
+                    # many hosts talking to a group, not one probing us.
+                    if ev.dst not in local:
+                        continue
+                    counts["udp"] += 1
+                    udp_alert = detectors.udp.datagram(ev.src, ev.dport, ev.ts, ev.ttl, ev.length)
+                    if udp_alert is not None:
+                        emit_alert(udp_alert, ev.src)
+                    udp_rec = {
+                        "event": "udp",
+                        "ts": round(ev.ts, 6),
+                        "src": str(ev.src),
+                        "sport": ev.sport,
+                        "dst": str(ev.dst),
+                        "dport": ev.dport,
+                        "len": ev.length,
+                        "ttl": ev.ttl,
+                    }
+                    if packets:
+                        emit(udp_rec)
+                    else:
+                        log_only(udp_rec)
+                elif isinstance(ev, UnreachEvent):
+                    if ev.dst not in local:
+                        continue
+                    counts["unreach"] += 1
+                    udp_alert = detectors.udp.unreachable(ev.src, ev.dport, ev.ts)
+                    if udp_alert is not None:
+                        emit_alert(udp_alert, ev.src)
+                    unreach_rec = {
+                        "event": "unreach",
+                        "ts": round(ev.ts, 6),
+                        "src": str(ev.src),
+                        "sport": ev.sport,
+                        "dst": str(ev.dst),
+                        "dport": ev.dport,
+                    }
+                    if packets:
+                        emit(unreach_rec)
+                    else:
+                        log_only(unreach_rec)
                 elif isinstance(ev, VerifiedEvent):
                     if ev.dst not in local:  # another interface's socket: not ours to judge
                         continue
@@ -619,6 +672,7 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
                     last_save = now
                 if now - last_slow_expire >= 60.0:
                     detectors.slow.expire(now)
+                    detectors.udp.expire(now)
                     last_slow_expire = now
         except IngestError as exc:
             if not stop:  # Ctrl+C reaches the loader too; its exit is expected then

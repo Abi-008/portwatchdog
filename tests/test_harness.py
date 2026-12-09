@@ -129,3 +129,22 @@ def test_matrix_covers_every_type_and_timing() -> None:
             assert f"{kind}_{timing}" in names
     spoofed = [s for s in harness.SCENARIOS if s.spoof]
     assert all("{src}" in s.argv for s in spoofed)  # every spoofed command uses its source
+
+
+def test_udp_suite_and_builtins() -> None:
+    """ADR-0024: the UDP gap rows are scored now, and every built-in exists."""
+    udp = {s.name: s for s in harness.SCENARIOS if s.suite == "udp"}
+    for t in ("T1", "T2", "T3", "T4", "T5"):
+        assert f"udp_{t}" in udp
+    assert udp["udp_T1"].expect == ("udp_slow_scan",)
+    assert udp["udp_under"].expect == () and not udp["udp_under"].info
+    by_name = {s.name: s for s in harness.SCENARIOS}
+    assert by_name["udp"].expect == ("udp_scan",) and not by_name["udp"].info
+    assert by_name["hp_udp"].expect == ("udp_scan",) and not by_name["hp_udp"].info
+    for s in harness.SCENARIOS:
+        if not s.argv:
+            assert s.name in harness.BUILTIN
+
+
+def test_local_udp_peer_must_be_in_the_lab(tmp_path: Path) -> None:
+    assert harness.local(tmp_path / "l.json", udp_peer="8.8.8.8") == 2

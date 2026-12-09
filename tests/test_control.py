@@ -487,3 +487,12 @@ def test_cli_shows_manual_blocks_as_not_offences(
     assert ctl.main(["--socket", sock, "blocks"]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert "offence 2" in lines[0] and "manual" in lines[1] and "offence" not in lines[1]
+
+
+def test_status_shows_udp_egress_state() -> None:
+    """ADR-0024: an operator must see when UDP detection is off."""
+    on = ctl._status(_status_reply(egress="tcx", udp_datagrams=5, udp_unreachables=2))
+    assert "udp: 5 datagrams  2 port-unreachables sent" in on
+    off = ctl._status(_status_reply(egress="off"))
+    assert "udp: detection OFF" in off
+    assert "udp:" not in ctl._status(_status_reply())  # older sensor: no line

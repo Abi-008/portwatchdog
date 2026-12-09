@@ -10,8 +10,9 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796810350.0444615,
-      "end": 1796810370.270011,
+      "benign": true,
+      "start": 1796843771.616833,
+      "end": 1796843791.6678326,
       "rc": 0,
       "what": "a browser session: 60 requests, pages and assets, 20 s"
     },
@@ -23,8 +24,9 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796810430.2704916,
-      "end": 1796810460.345625,
+      "benign": true,
+      "start": 1796843851.6686351,
+      "end": 1796843881.5241816,
       "rc": 0,
       "what": "35 distinct pages in 30 s (under the sweep threshold)"
     },
@@ -36,8 +38,9 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796810520.3459475,
-      "end": 1796810551.2848585,
+      "benign": true,
+      "start": 1796843941.5246167,
+      "end": 1796843972.2968154,
       "rc": 0,
       "what": "300 health-check connections to 8080 in 30 s"
     },
@@ -49,8 +52,9 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796810554.285257,
-      "end": 1796810559.307566,
+      "benign": true,
+      "start": 1796843975.297301,
+      "end": 1796843980.323256,
       "rc": 0,
       "what": "a user trying 5 services (22, 80, 443, 8053, 8080)"
     },
@@ -62,8 +66,9 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796810562.3078473,
-      "end": 1796810570.401908,
+      "benign": true,
+      "start": 1796843983.3234107,
+      "end": 1796843991.378545,
       "rc": 0,
       "what": "40 ordinary DNS lookups (A/AAAA/MX/TXT/PTR) to 8053"
     },
@@ -75,8 +80,9 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796810573.4021037,
-      "end": 1796810578.406445,
+      "benign": true,
+      "start": 1796843994.3787286,
+      "end": 1796843999.3928564,
       "rc": 0,
       "what": "a client retrying a closed port 5 times"
     },
@@ -90,8 +96,9 @@
         "10.10.10.100"
       ],
       "info": false,
-      "start": 1796810581.4078028,
-      "end": 1796810791.8012722,
+      "benign": false,
+      "start": 1796844002.3937154,
+      "end": 1796844212.7773216,
       "rc": 0,
       "what": "-sS -T1 (sneaky, 15 s apart), 12 ports"
     },
@@ -105,8 +112,9 @@
         "10.10.10.101"
       ],
       "info": false,
-      "start": 1796810581.4087107,
-      "end": 1796810791.80485,
+      "benign": false,
+      "start": 1796844002.3943262,
+      "end": 1796844212.7690966,
       "rc": 0,
       "what": "-sF -T1 (sneaky, 15 s apart), 12 ports"
     },
@@ -120,8 +128,9 @@
         "10.10.10.102"
       ],
       "info": false,
-      "start": 1796810581.4092526,
-      "end": 1796810791.8387723,
+      "benign": false,
+      "start": 1796844002.3945525,
+      "end": 1796844212.7615345,
       "rc": 0,
       "what": "-sN -T1 (sneaky, 15 s apart), 12 ports"
     },
@@ -135,8 +144,9 @@
         "10.10.10.103"
       ],
       "info": false,
-      "start": 1796810581.4094236,
-      "end": 1796810791.8107126,
+      "benign": false,
+      "start": 1796844002.394802,
+      "end": 1796844212.738831,
       "rc": 0,
       "what": "-sX -T1 (sneaky, 15 s apart), 12 ports"
     },
@@ -150,8 +160,9 @@
         "10.10.10.104"
       ],
       "info": false,
-      "start": 1796810581.4222891,
-      "end": 1796810791.8203533,
+      "benign": false,
+      "start": 1796844002.3952844,
+      "end": 1796844212.7690024,
       "rc": 0,
       "what": "-sA -T1 (sneaky, 15 s apart), 12 ports"
     },
@@ -165,8 +176,9 @@
         "10.10.10.105"
       ],
       "info": false,
-      "start": 1796810581.4225402,
-      "end": 1796810791.8386133,
+      "benign": false,
+      "start": 1796844002.395454,
+      "end": 1796844212.7434473,
       "rc": 0,
       "what": "-sM -T1 (sneaky, 15 s apart), 12 ports"
     },
@@ -180,8 +192,9 @@
         "10.10.10.106"
       ],
       "info": false,
-      "start": 1796810794.8391547,
-      "end": 1796810803.4154296,
+      "benign": false,
+      "start": 1796844215.7780373,
+      "end": 1796844224.333597,
       "rc": 0,
       "what": "-sS -T2, 20 ports"
     },
@@ -195,8 +208,9 @@
         "10.10.10.107"
       ],
       "info": false,
-      "start": 1796810806.4157271,
-      "end": 1796810814.9838386,
+      "benign": false,
+      "start": 1796844227.3337739,
+      "end": 1796844235.9048655,
       "rc": 0,
       "what": "-sF -T2, 20 ports"
     },
@@ -210,8 +224,9 @@
         "10.10.10.108"
       ],
       "info": false,
-      "start": 1796810817.9840055,
-      "end": 1796810826.561526,
+      "benign": false,
+      "start": 1796844238.9051614,
+      "end": 1796844247.4857554,
       "rc": 0,
       "what": "-sN -T2, 20 ports"
     },
@@ -225,8 +240,9 @@
         "10.10.10.109"
       ],
       "info": false,
-      "start": 1796810829.5617557,
-      "end": 1796810838.1322255,
+      "benign": false,
+      "start": 1796844250.48595,
+      "end": 1796844259.0422382,
       "rc": 0,
       "what": "-sX -T2, 20 ports"
     },
@@ -240,8 +256,9 @@
         "10.10.10.110"
       ],
       "info": false,
-      "start": 1796810841.132505,
-      "end": 1796810849.6832898,
+      "benign": false,
+      "start": 1796844262.042425,
+      "end": 1796844270.592991,
       "rc": 0,
       "what": "-sA -T2, 20 ports"
     },
@@ -255,8 +272,9 @@
         "10.10.10.111"
       ],
       "info": false,
-      "start": 1796810852.6836011,
-      "end": 1796810861.2359977,
+      "benign": false,
+      "start": 1796844273.593226,
+      "end": 1796844282.1447213,
       "rc": 0,
       "what": "-sM -T2, 20 ports"
     },
@@ -270,8 +288,9 @@
         "10.10.10.112"
       ],
       "info": false,
-      "start": 1796810864.236185,
-      "end": 1796810864.420168,
+      "benign": false,
+      "start": 1796844285.1449223,
+      "end": 1796844285.3333087,
       "rc": 0,
       "what": "-sS -T3, 20 ports"
     },
@@ -285,8 +304,9 @@
         "10.10.10.113"
       ],
       "info": false,
-      "start": 1796810867.4205334,
-      "end": 1796810867.6032302,
+      "benign": false,
+      "start": 1796844288.3335416,
+      "end": 1796844288.5254464,
       "rc": 0,
       "what": "-sF -T3, 20 ports"
     },
@@ -300,8 +320,9 @@
         "10.10.10.114"
       ],
       "info": false,
-      "start": 1796810870.603622,
-      "end": 1796810870.8093195,
+      "benign": false,
+      "start": 1796844291.5258493,
+      "end": 1796844291.7240427,
       "rc": 0,
       "what": "-sN -T3, 20 ports"
     },
@@ -315,8 +336,9 @@
         "10.10.10.115"
       ],
       "info": false,
-      "start": 1796810873.8094907,
-      "end": 1796810873.9986215,
+      "benign": false,
+      "start": 1796844294.7242157,
+      "end": 1796844294.9294307,
       "rc": 0,
       "what": "-sX -T3, 20 ports"
     },
@@ -330,8 +352,9 @@
         "10.10.10.116"
       ],
       "info": false,
-      "start": 1796810876.9988694,
-      "end": 1796810877.1800015,
+      "benign": false,
+      "start": 1796844297.9296656,
+      "end": 1796844298.116989,
       "rc": 0,
       "what": "-sA -T3, 20 ports"
     },
@@ -345,8 +368,9 @@
         "10.10.10.117"
       ],
       "info": false,
-      "start": 1796810880.180294,
-      "end": 1796810880.3723252,
+      "benign": false,
+      "start": 1796844301.11723,
+      "end": 1796844301.3005974,
       "rc": 0,
       "what": "-sM -T3, 20 ports"
     },
@@ -360,8 +384,9 @@
         "10.10.10.118"
       ],
       "info": false,
-      "start": 1796810883.3726306,
-      "end": 1796810883.5554364,
+      "benign": false,
+      "start": 1796844304.3008177,
+      "end": 1796844304.4971673,
       "rc": 0,
       "what": "-sS -T4, 20 ports"
     },
@@ -375,8 +400,9 @@
         "10.10.10.119"
       ],
       "info": false,
-      "start": 1796810886.5556915,
-      "end": 1796810886.7397354,
+      "benign": false,
+      "start": 1796844307.4976652,
+      "end": 1796844307.6690996,
       "rc": 0,
       "what": "-sF -T4, 20 ports"
     },
@@ -390,8 +416,9 @@
         "10.10.10.120"
       ],
       "info": false,
-      "start": 1796810889.74003,
-      "end": 1796810889.9291687,
+      "benign": false,
+      "start": 1796844310.6693358,
+      "end": 1796844310.859897,
       "rc": 0,
       "what": "-sN -T4, 20 ports"
     },
@@ -405,8 +432,9 @@
         "10.10.10.121"
       ],
       "info": false,
-      "start": 1796810892.9296212,
-      "end": 1796810893.1152353,
+      "benign": false,
+      "start": 1796844313.8601942,
+      "end": 1796844314.0371528,
       "rc": 0,
       "what": "-sX -T4, 20 ports"
     },
@@ -420,8 +448,9 @@
         "10.10.10.122"
       ],
       "info": false,
-      "start": 1796810896.1154988,
-      "end": 1796810896.3242736,
+      "benign": false,
+      "start": 1796844317.0375943,
+      "end": 1796844317.2146885,
       "rc": 0,
       "what": "-sA -T4, 20 ports"
     },
@@ -435,8 +464,9 @@
         "10.10.10.123"
       ],
       "info": false,
-      "start": 1796810899.32456,
-      "end": 1796810899.4949763,
+      "benign": false,
+      "start": 1796844320.2150288,
+      "end": 1796844320.3882701,
       "rc": 0,
       "what": "-sM -T4, 20 ports"
     },
@@ -450,8 +480,9 @@
         "10.10.10.124"
       ],
       "info": false,
-      "start": 1796810902.4952116,
-      "end": 1796810902.6795733,
+      "benign": false,
+      "start": 1796844323.3885427,
+      "end": 1796844323.5890832,
       "rc": 0,
       "what": "-sS -T5, 20 ports"
     },
@@ -465,8 +496,9 @@
         "10.10.10.125"
       ],
       "info": false,
-      "start": 1796810905.6798973,
-      "end": 1796810905.8792038,
+      "benign": false,
+      "start": 1796844326.5895844,
+      "end": 1796844326.772931,
       "rc": 0,
       "what": "-sF -T5, 20 ports"
     },
@@ -480,8 +512,9 @@
         "10.10.10.126"
       ],
       "info": false,
-      "start": 1796810908.8793623,
-      "end": 1796810909.0603888,
+      "benign": false,
+      "start": 1796844329.7731092,
+      "end": 1796844329.9721437,
       "rc": 0,
       "what": "-sN -T5, 20 ports"
     },
@@ -495,8 +528,9 @@
         "10.10.10.127"
       ],
       "info": false,
-      "start": 1796810912.0606275,
-      "end": 1796810912.2681046,
+      "benign": false,
+      "start": 1796844332.9724731,
+      "end": 1796844333.1550848,
       "rc": 0,
       "what": "-sX -T5, 20 ports"
     },
@@ -510,8 +544,9 @@
         "10.10.10.128"
       ],
       "info": false,
-      "start": 1796810915.268417,
-      "end": 1796810915.4700222,
+      "benign": false,
+      "start": 1796844336.155434,
+      "end": 1796844336.3446202,
       "rc": 0,
       "what": "-sA -T5, 20 ports"
     },
@@ -525,8 +560,9 @@
         "10.10.10.129"
       ],
       "info": false,
-      "start": 1796810918.4703755,
-      "end": 1796810918.652098,
+      "benign": false,
+      "start": 1796844339.3448179,
+      "end": 1796844339.5224993,
       "rc": 0,
       "what": "-sM -T5, 20 ports"
     },
@@ -540,8 +576,9 @@
         "10.10.10.130"
       ],
       "info": false,
-      "start": 1796810921.6527436,
-      "end": 1796810998.8694518,
+      "benign": false,
+      "start": 1796844342.5229828,
+      "end": 1796844419.740392,
       "rc": 0,
       "what": "SYN scan, one probe every 7 s (under the fast detector's rate)"
     },
@@ -555,8 +592,9 @@
         "10.10.10.131"
       ],
       "info": false,
-      "start": 1796810921.6531503,
-      "end": 1796810996.8917987,
+      "benign": false,
+      "start": 1796844342.5231817,
+      "end": 1796844417.7189827,
       "rc": 0,
       "what": "SYN scan, one probe every 5 s (just over the rate)"
     },
@@ -573,8 +611,9 @@
         "10.10.10.135"
       ],
       "info": false,
-      "start": 1796811001.8698092,
-      "end": 1796811002.0962691,
+      "benign": false,
+      "start": 1796844422.740674,
+      "end": 1796844422.957203,
       "rc": 0,
       "what": "SYN scan hidden among 3 decoys: every decoy is reported, none is blockable"
     },
@@ -589,8 +628,9 @@
         "10.10.10.136"
       ],
       "info": false,
-      "start": 1796811005.0965335,
-      "end": 1796811005.271645,
+      "benign": false,
+      "start": 1796844425.957438,
+      "end": 1796844426.1494565,
       "rc": 0,
       "what": "SYN scan in 16-byte fragments"
     },
@@ -604,8 +644,9 @@
         "10.10.10.137"
       ],
       "info": false,
-      "start": 1796811008.2719076,
-      "end": 1796811008.4752185,
+      "benign": false,
+      "start": 1796844429.1497798,
+      "end": 1796844429.3141015,
       "rc": 0,
       "what": "SYN scan with 60 bytes of padding (defeats size signatures)"
     },
@@ -619,8 +660,9 @@
         "10.10.10.138"
       ],
       "info": false,
-      "start": 1796811011.475425,
-      "end": 1796811011.652498,
+      "benign": false,
+      "start": 1796844432.3143303,
+      "end": 1796844432.5211768,
       "rc": 0,
       "what": "SYN scan from source port 53 (firewall-rule evasion)"
     },
@@ -634,8 +676,9 @@
         "10.10.10.139"
       ],
       "info": false,
-      "start": 1796811014.6528091,
-      "end": 1796811015.0564117,
+      "benign": false,
+      "start": 1796844435.5213697,
+      "end": 1796844435.9212635,
       "rc": 0,
       "what": "SYN scan with bad TCP checksums (stack drops them; XDP still sees them)"
     },
@@ -647,23 +690,27 @@
         "10.10.10.140"
       ],
       "info": false,
-      "start": 1796811018.0566704,
-      "end": 1796811018.243617,
+      "benign": false,
+      "start": 1796844438.921416,
+      "end": 1796844439.1100142,
       "rc": 0,
       "what": "SYN scan of 9 ports: one under the threshold, silent by design"
     },
     {
       "name": "udp",
       "suite": "evasion",
-      "expect": [],
+      "expect": [
+        "udp_scan"
+      ],
       "srcs": [
         "10.10.10.141"
       ],
-      "info": true,
-      "start": 1796811021.2438037,
-      "end": 1796811021.6521235,
+      "info": false,
+      "benign": false,
+      "start": 1796844442.1101785,
+      "end": 1796844442.4667027,
       "rc": 0,
-      "what": "UDP scan: not covered by v2 (TCP only)"
+      "what": "UDP scan, 20 ports (ADR-0024; was a gap until then)"
     },
     {
       "name": "sctp",
@@ -673,8 +720,9 @@
         "10.10.10.142"
       ],
       "info": true,
-      "start": 1796811024.652388,
-      "end": 1796811024.9322407,
+      "benign": false,
+      "start": 1796844445.4669855,
+      "end": 1796844445.7695577,
       "rc": 0,
       "what": "SCTP INIT scan: not covered"
     },
@@ -686,8 +734,9 @@
         "10.10.10.143"
       ],
       "info": true,
-      "start": 1796811027.9324474,
-      "end": 1796811028.2134628,
+      "benign": false,
+      "start": 1796844448.7698872,
+      "end": 1796844449.049289,
       "rc": 0,
       "what": "IP protocol scan: not covered"
     },
@@ -701,8 +750,9 @@
         "10.10.10.144"
       ],
       "info": false,
-      "start": 1796811031.213822,
-      "end": 1796811032.6728463,
+      "benign": false,
+      "start": 1796844452.049618,
+      "end": 1796844453.5040886,
       "rc": 1,
       "what": "20 SYNs to consecutive ports"
     },
@@ -716,8 +766,9 @@
         "10.10.10.145"
       ],
       "info": false,
-      "start": 1796811035.6730556,
-      "end": 1796811037.1230493,
+      "benign": false,
+      "start": 1796844456.5042887,
+      "end": 1796844457.9440942,
       "rc": 1,
       "what": "20 FINs"
     },
@@ -731,8 +782,9 @@
         "10.10.10.146"
       ],
       "info": false,
-      "start": 1796811040.12339,
-      "end": 1796811041.5552983,
+      "benign": false,
+      "start": 1796844460.9445152,
+      "end": 1796844462.3762205,
       "rc": 1,
       "what": "20 flagless segments"
     },
@@ -746,8 +798,9 @@
         "10.10.10.147"
       ],
       "info": false,
-      "start": 1796811044.5558474,
-      "end": 1796811045.9871664,
+      "benign": false,
+      "start": 1796844465.3765502,
+      "end": 1796844466.8242178,
       "rc": 1,
       "what": "20 FIN+PSH+URG"
     },
@@ -761,8 +814,9 @@
         "10.10.10.148"
       ],
       "info": false,
-      "start": 1796811048.9873812,
-      "end": 1796811050.418981,
+      "benign": false,
+      "start": 1796844469.8245432,
+      "end": 1796844471.2802947,
       "rc": 1,
       "what": "20 ECN-setup SYNs (SYN+ECE+CWR): a SYN scan, not invalid flags"
     },
@@ -776,8 +830,9 @@
         "10.10.10.149"
       ],
       "info": false,
-      "start": 1796811053.4191668,
-      "end": 1796811054.4710498,
+      "benign": false,
+      "start": 1796844474.280636,
+      "end": 1796844475.3321345,
       "rc": 1,
       "what": "one SYN+FIN"
     },
@@ -789,8 +844,9 @@
         "10.10.10.150"
       ],
       "info": false,
-      "start": 1796811057.4714186,
-      "end": 1796811059.3270683,
+      "benign": false,
+      "start": 1796844478.332476,
+      "end": 1796844480.184131,
       "rc": 1,
       "what": "5 SYNs to one port (a retrying client): silent"
     },
@@ -802,23 +858,27 @@
         "10.10.10.151"
       ],
       "info": true,
-      "start": 1796811062.32734,
-      "end": 1796811067.37904,
+      "benign": false,
+      "start": 1796844483.1844223,
+      "end": 1796844488.2363272,
       "rc": 1,
       "what": "ICMP echo: host discovery, not covered"
     },
     {
       "name": "hp_udp",
       "suite": "hping",
-      "expect": [],
+      "expect": [
+        "udp_scan"
+      ],
       "srcs": [
         "10.10.10.152"
       ],
-      "info": true,
-      "start": 1796811070.3792932,
-      "end": 1796811071.8231666,
+      "info": false,
+      "benign": false,
+      "start": 1796844491.2366672,
+      "end": 1796844492.680286,
       "rc": 1,
-      "what": "20 UDP datagrams to consecutive ports: not covered"
+      "what": "20 empty UDP datagrams to consecutive ports (ADR-0024)"
     },
     {
       "name": "slow",
@@ -830,8 +890,9 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796811074.823349,
-      "end": 1796811285.61245,
+      "benign": false,
+      "start": 1796844495.6805012,
+      "end": 1796844706.5318584,
       "rc": 0,
       "what": "sneaky-timed SYN scan (-T1): 12 ports, one every 15 s, about 3 minutes"
     },
@@ -846,8 +907,9 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796811288.6126893,
-      "end": 1796811289.3288224,
+      "benign": false,
+      "start": 1796844709.5320697,
+      "end": 1796844710.2582123,
       "rc": 0,
       "what": "SYN scan hidden in 8-byte fragments (-f), 100 ports"
     },
@@ -861,8 +923,9 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796811292.3290222,
-      "end": 1796811293.004232,
+      "benign": false,
+      "start": 1796844713.2585604,
+      "end": 1796844713.9331048,
       "rc": 0,
       "what": "3 datagrams whose fragments overlap (RFC 3128 evasion)"
     },
@@ -876,8 +939,9 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796811296.0043979,
-      "end": 1796811296.6936538,
+      "benign": false,
+      "start": 1796844716.933531,
+      "end": 1796844717.6083803,
       "rc": 0,
       "what": "half-open SYN scan, 100 ports"
     },
@@ -891,8 +955,9 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796811299.6939003,
-      "end": 1796811300.3893259,
+      "benign": false,
+      "start": 1796844720.6087234,
+      "end": 1796844721.274442,
       "rc": 0,
       "what": "FIN scan, 100 ports"
     },
@@ -906,8 +971,9 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796811303.3895693,
-      "end": 1796811304.0959172,
+      "benign": false,
+      "start": 1796844724.2746274,
+      "end": 1796844724.9591496,
       "rc": 0,
       "what": "NULL scan (no flags), 100 ports"
     },
@@ -921,8 +987,9 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796811307.0961149,
-      "end": 1796811307.7782037,
+      "benign": false,
+      "start": 1796844727.9593344,
+      "end": 1796844728.640167,
       "rc": 0,
       "what": "Xmas scan (FIN+PSH+URG), 100 ports"
     },
@@ -936,8 +1003,9 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796811310.7785072,
-      "end": 1796811311.4780707,
+      "benign": false,
+      "start": 1796844731.6403954,
+      "end": 1796844732.3040018,
       "rc": 0,
       "what": "ACK scan (firewall mapping), 100 ports"
     },
@@ -951,8 +1019,9 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796811314.4784505,
-      "end": 1796811315.1614017,
+      "benign": false,
+      "start": 1796844735.304168,
+      "end": 1796844735.9988785,
       "rc": 0,
       "what": "Maimon scan (FIN+ACK), 100 ports"
     },
@@ -966,8 +1035,9 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796811318.1617181,
-      "end": 1796811318.8179553,
+      "benign": false,
+      "start": 1796844738.999386,
+      "end": 1796844739.6498165,
       "rc": 0,
       "what": "full-connect scan, 300 ports (re-alerts: doubled since the SYN scan)"
     },
@@ -981,8 +1051,9 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796811321.8181908,
-      "end": 1796811321.8670504,
+      "benign": false,
+      "start": 1796844742.6502156,
+      "end": 1796844742.7167156,
       "rc": 0,
       "what": "one SYN+FIN packet: a flag combination no TCP stack sends"
     },
@@ -996,8 +1067,9 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796811324.8673234,
-      "end": 1796811324.9513984,
+      "benign": false,
+      "start": 1796844745.716861,
+      "end": 1796844745.8411303,
       "rc": 0,
       "what": "DNS zone transfer attempt (AXFR)"
     },
@@ -1011,8 +1083,9 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796811327.9517481,
-      "end": 1796811327.987628,
+      "benign": false,
+      "start": 1796844748.8414094,
+      "end": 1796844748.8593924,
       "rc": 0,
       "what": "DNS ANY query"
     },
@@ -1026,8 +1099,9 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796811330.987928,
-      "end": 1796811331.0017884,
+      "benign": false,
+      "start": 1796844751.859819,
+      "end": 1796844751.8823009,
       "rc": 0,
       "what": "DNS server fingerprint (CHAOS TXT version.bind)"
     },
@@ -1042,8 +1116,9 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796811334.0019934,
-      "end": 1796811336.2419596,
+      "benign": false,
+      "start": 1796844754.8827055,
+      "end": 1796844757.016395,
       "rc": 0,
       "what": "dirb: 959-word directory brute force, browser-like User-Agent"
     },
@@ -1058,8 +1133,9 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796811339.2422025,
-      "end": 1796811364.4572005,
+      "benign": false,
+      "start": 1796844760.01655,
+      "end": 1796844786.3107102,
       "rc": 0,
       "what": "web vulnerability scanner (Nikto), 30 seconds"
     },
@@ -1073,8 +1149,9 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796811367.4574375,
-      "end": 1796811368.0535815,
+      "benign": false,
+      "start": 1796844789.3116713,
+      "end": 1796844789.9303236,
       "rc": 0,
       "what": "Nmap NSE http-title: one request whose User-Agent names Nmap"
     },
@@ -1088,8 +1165,9 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796811371.0539348,
-      "end": 1796811371.0569296,
+      "benign": false,
+      "start": 1796844792.9304988,
+      "end": 1796844792.9328086,
       "rc": 0,
       "what": "one request claiming X-Forwarded-For: 127.0.0.1"
     },
@@ -1101,10 +1179,178 @@
         "10.10.10.20"
       ],
       "info": false,
-      "start": 1796811374.0571141,
-      "end": 1796811376.0982692,
+      "benign": false,
+      "start": 1796844795.9329846,
+      "end": 1796844797.9723883,
       "rc": 0,
       "what": "20 normal connections to port 8080: must NOT alert"
+    },
+    {
+      "name": "udp_T1",
+      "suite": "udp",
+      "expect": [
+        "udp_slow_scan"
+      ],
+      "srcs": [
+        "10.10.10.153"
+      ],
+      "info": false,
+      "benign": false,
+      "start": 1796844800.9726164,
+      "end": 1796845011.308361,
+      "rc": 0,
+      "what": "UDP scan -T1 (sneaky, 15 s apart), 12 ports"
+    },
+    {
+      "name": "udp_T2",
+      "suite": "udp",
+      "expect": [
+        "udp_scan"
+      ],
+      "srcs": [
+        "10.10.10.154"
+      ],
+      "info": false,
+      "benign": false,
+      "start": 1796845014.3086877,
+      "end": 1796845023.2800016,
+      "rc": 0,
+      "what": "UDP scan -T2, 20 ports"
+    },
+    {
+      "name": "udp_T3",
+      "suite": "udp",
+      "expect": [
+        "udp_scan"
+      ],
+      "srcs": [
+        "10.10.10.155"
+      ],
+      "info": false,
+      "benign": false,
+      "start": 1796845026.280222,
+      "end": 1796845026.6334255,
+      "rc": 0,
+      "what": "UDP scan -T3, 20 ports"
+    },
+    {
+      "name": "udp_T4",
+      "suite": "udp",
+      "expect": [
+        "udp_scan"
+      ],
+      "srcs": [
+        "10.10.10.156"
+      ],
+      "info": false,
+      "benign": false,
+      "start": 1796845029.633758,
+      "end": 1796845029.9815323,
+      "rc": 0,
+      "what": "UDP scan -T4, 20 ports"
+    },
+    {
+      "name": "udp_T5",
+      "suite": "udp",
+      "expect": [
+        "udp_scan"
+      ],
+      "srcs": [
+        "10.10.10.157"
+      ],
+      "info": false,
+      "benign": false,
+      "start": 1796845032.981777,
+      "end": 1796845033.2693944,
+      "rc": 0,
+      "what": "UDP scan -T5, 20 ports"
+    },
+    {
+      "name": "udp_top",
+      "suite": "udp",
+      "expect": [
+        "udp_scan",
+        "dns_version_probe"
+      ],
+      "srcs": [
+        "10.10.10.158"
+      ],
+      "info": false,
+      "benign": false,
+      "start": 1796845036.2696805,
+      "end": 1796845037.299039,
+      "rc": 0,
+      "what": "UDP scan of the 100 most common UDP ports (protocol payloads)"
+    },
+    {
+      "name": "udp_under",
+      "suite": "udp",
+      "expect": [],
+      "srcs": [
+        "10.10.10.159"
+      ],
+      "info": false,
+      "benign": false,
+      "start": 1796845040.2993805,
+      "end": 1796845040.641739,
+      "rc": 0,
+      "what": "UDP scan of 9 ports: one under the threshold, silent by design"
+    },
+    {
+      "name": "udp_services",
+      "suite": "udp",
+      "expect": [],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "benign": true,
+      "start": 1796845043.6420155,
+      "end": 1796845050.6482186,
+      "rc": 0,
+      "what": "a user querying 5 UDP services (DNS, NTP, SNMP, syslog, mDNS) once each"
+    },
+    {
+      "name": "udp_dns_burst",
+      "suite": "udp",
+      "expect": [],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "benign": true,
+      "start": 1796845053.648443,
+      "end": 1796845063.923764,
+      "rc": 0,
+      "what": "200 DNS lookups to 8053, each from a new random source port"
+    },
+    {
+      "name": "udp_mdns",
+      "suite": "udp",
+      "expect": [],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "benign": true,
+      "start": 1796845066.9239795,
+      "end": 1796845087.9612515,
+      "rc": 0,
+      "what": "30 mDNS queries to 224.0.0.251:5353 (multicast)"
+    },
+    {
+      "name": "udp_broadcast",
+      "suite": "udp",
+      "expect": [],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "benign": true,
+      "start": 1796845090.9615188,
+      "end": 1796845102.9841669,
+      "rc": 0,
+      "what": "datagrams to 20 ports of the lab broadcast address (NetBIOS-style chatter)"
     }
   ]
 }

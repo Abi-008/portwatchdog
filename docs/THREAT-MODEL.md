@@ -99,7 +99,9 @@ access.
 | Source-port reuse to hide requests | *Found in lab testing:* the per-flow payload budget outlived the connection. Fixed: a new SYN resets it | ADR-0022 |
 | Flushing the sensor's memory by flooding | Tiered flow eviction; sources evicted by least evidence, not LRU | ADR-0008 |
 | Restarting the sensor (or waiting for one) | Connections open at start-up seeded from `/proc/net/tcp` | ADR-0022 |
-| UDP, SCTP, IP-protocol, ICMP scans | **Not detected** (TCP only). Listed in the matrix as gaps | ADR-0022 |
+| UDP scans (`nmap -sU`, any timing) | Detected: XDP counts new (source, port) pairs, a TCX egress program drops replies to our own UDP and reports every port unreachable we send. Alert-only: a UDP source is never proven | ADR-0024 |
+| Making a resolver look like a scanner (forged UDP "answers") | Only datagrams answering one we really sent from that exact port are filtered; anything else counts against its (claimed) source, which can't be blocked | ADR-0024 |
+| SCTP, IP-protocol, ICMP scans | **Not detected**. Listed in the matrix as gaps | ADR-0022 |
 | Staying under thresholds (9 ports/min, < 8 ports/hour) | **Not detected**, by design: thresholds are configurable | ADR-0012 |
 
 ### 5. Privileges
@@ -175,8 +177,8 @@ access.
 ## Residual risks, summarised
 
 1. CAP_NET_ADMIN during start-up (under a second).
-2. TCP only: UDP, SCTP, IP-protocol and ICMP reconnaissance are not
-   detected.
+2. TCP and UDP only: SCTP, IP-protocol and ICMP reconnaissance are not
+   detected. UDP scans are alert-only (ADR-0024).
 3. Below-threshold scans are not detected; the thresholds are a tuning
    choice.
 4. Log-tail truncation needs an off-host hash anchor.

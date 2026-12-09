@@ -36,6 +36,8 @@ from pwdog.ingest import (
     LocalEvent,
     PacketEvent,
     PayloadEvent,
+    UdpEvent,
+    UnreachEvent,
     VerifiedEvent,
 )
 from pwdog.sensor import STATS_POLL
@@ -56,6 +58,7 @@ SENDER = ROOT / "tests" / "bpf_send.py"
 NS_S, NS_A = "pwt-sensor", "pwt-attacker"
 SENSOR_IP, ATTACKER_IP = "10.199.0.10", "10.199.0.20"
 ATTACKER = ipaddress.ip_address(ATTACKER_IP)
+HAS_IPV6 = Path("/proc/sys/net/ipv6").exists()  # some cloud kernels are built without it
 
 pytestmark = pytest.mark.skipif(
     os.geteuid() != 0 or not LOADER.exists() or not shutil.which("ip"),
@@ -79,6 +82,13 @@ def lab(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, str]]:
     for ns, dev in ((NS_S, "vs0"), (NS_A, "va0")):
         sh("ip", "-n", ns, "link", "set", dev, "up")
         sh("ip", "-n", ns, "link", "set", "lo", "up")
+    # The kernel rate-limits ICMP errors per destination (about 1/s after a
+    # burst of a few). These tests count port-unreachables exactly, so the
+    # sensor namespace turns that off; real hosts keep it, and the detector
+    # treats ICMP as a sample (ADR-0024).
+    sh("ip", "netns", "exec", NS_S, "sysctl", "-qw", "net.ipv4.icmp_ratelimit=0")
+    if HAS_IPV6:
+        sh("ip", "netns", "exec", NS_S, "sysctl", "-qw", "net.ipv6.icmp.ratelimit=0")
     # veth native XDP needs the peer to have an XDP program or GRO; generic
     # fallback is fine for the test either way. Pull the sensor MAC for framing.
     link = json.loads(sh("ip", "-n", NS_S, "-j", "link", "show", "vs0").stdout)[0]
@@ -894,3 +904,132 @@ def test_connections_open_before_start_are_not_scans(lab: dict[str, str], tmp_pa
     assert started["existing_connections"] >= 12, out + err
     alerts = [r for r in records if r.get("event") == "alert"]
     assert alerts == [], alerts
+
+
+# ------------------------------------------------------------- ADR-0024 UDP
+
+
+def udp_events(events: list[Event]) -> list[UdpEvent]:
+    return [e for e in events if isinstance(e, UdpEvent) and e.src == ATTACKER]
+
+
+def unreach_events(events: list[Event]) -> list[UnreachEvent]:
+    return [e for e in events if isinstance(e, UnreachEvent)]
+
+
+def in_ns(ns: str, code: str, wait: bool = True) -> subprocess.Popen[str] | None:
+    """Run a Python snippet inside a namespace with real sockets."""
+    argv = ["ip", "netns", "exec", ns, sys.executable, "-c", code]
+    if wait:
+        sh(*argv)
+        return None
+    return subprocess.Popen(argv, text=True)
+
+
+def test_udp_is_reported_once_per_port_per_second(lab: dict[str, str], loader: Loader) -> None:
+    assert loader.egress == "tcx"
+    frames = [ipv4_packet(ATTACKER_IP, SENSOR_IP, 17, udp_datagram(5353, 7001, b""))] * 3
+    frames += [ipv4_packet(ATTACKER_IP, SENSOR_IP, 17, udp_datagram(5353, p, b"hi"))
+               for p in (7002, 7003)]  # fmt: skip
+    send_frames(lab, *frames)
+    got = udp_events(collect(loader))
+    assert [(u.dport, u.length, u.sport) for u in got] == [(7001, 0, 5353), (7002, 2, 5353),
+                                                           (7003, 2, 5353)]  # fmt: skip
+    assert got[0].ttl == 64 and got[0].ip_id == 4343 and str(got[0].dst) == SENSOR_IP
+
+
+def test_closed_udp_port_is_confirmed_by_our_icmp_reply(
+    lab: dict[str, str], loader: Loader
+) -> None:
+    """The sensor's own kernel answers port unreachable; TCX egress reports it
+    with the probe's addresses and ports quoted inside the ICMP error."""
+    in_ns(NS_A, "import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);"
+                "s.bind(('0.0.0.0',41000));"
+                f"[s.sendto(b'',('{SENSOR_IP}',p)) for p in (7101,7102,7103)]")  # fmt: skip
+    events = collect(loader, 1.5)
+    un = unreach_events(events)
+    assert [(str(u.src), u.sport, str(u.dst), u.dport) for u in un] == [
+        (ATTACKER_IP, 41000, SENSOR_IP, p) for p in (7101, 7102, 7103)
+    ]
+    assert {u.dport for u in udp_events(events)} == {7101, 7102, 7103}
+    s = stats(loader)
+    assert s["unreach"] >= 3 and s["udp_events"] >= 3
+
+
+@pytest.mark.skipif(not HAS_IPV6, reason="kernel built without IPv6")
+def test_ipv6_closed_udp_port_is_confirmed(lab: dict[str, str], loader: Loader) -> None:
+    sh("ip", "-n", NS_S, "addr", "add", "fd99::10/64", "dev", "vs0", "nodad", check=False)
+    sh("ip", "-n", NS_A, "addr", "add", "fd99::20/64", "dev", "va0", "nodad", check=False)
+    time.sleep(0.3)
+    collect(loader, 0.5)  # drop neighbour discovery noise
+    in_ns(NS_A, "import socket;s=socket.socket(socket.AF_INET6,socket.SOCK_DGRAM);"
+                "s.sendto(b'x',('fd99::10',7201))")  # fmt: skip
+    events = collect(loader, 1.5)
+    un = [u for u in unreach_events(events) if u.src.version == 6]
+    assert [(str(u.src), str(u.dst), u.dport) for u in un] == [("fd99::20", "fd99::10", 7201)]
+    v6 = [e for e in events if isinstance(e, UdpEvent) and e.src.version == 6]
+    assert [(e.dport, e.length) for e in v6] == [(7201, 1)]
+
+
+def test_replies_to_our_own_datagrams_are_not_probes(lab: dict[str, str], loader: Loader) -> None:
+    """Like a resolver: 30 lookups, each from a fresh random port, each
+    answered. Then 5 whose socket is gone before the (slow) answer comes back:
+    our kernel answers those with port unreachable - to a server we asked,
+    not a prober. None of it may be reported."""
+    server = in_ns(NS_A, "import socket,time;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);"
+                         "s.bind(('0.0.0.0',9953));s.settimeout(8)\n"
+                         "while True:\n"
+                         "  d,a=s.recvfrom(64)\n"
+                         "  if d==b'late': time.sleep(0.3)\n"
+                         "  s.sendto(b'answer',a)", wait=False)  # fmt: skip
+    try:
+        time.sleep(0.5)
+        in_ns(NS_S, "import socket\n"
+                    "for i in range(30):\n"
+                    "  c=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);c.settimeout(2)\n"
+                    f"  c.sendto(b'q',('{ATTACKER_IP}',9953));c.recv(64);c.close()\n"
+                    "for i in range(5):\n"
+                    "  c=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\n"
+                    f"  c.sendto(b'late',('{ATTACKER_IP}',9953));c.close()")  # fmt: skip
+        events = collect(loader, 3.0)
+    finally:
+        assert server is not None
+        server.kill()
+        server.wait()
+    assert udp_events(events) == []
+    assert unreach_events(events) == []
+    s = stats(loader)
+    assert s["udp_replies"] >= 31 and s["egress_udp"] >= 35  # 30 answers + >= 1 late one
+
+
+def test_sensor_raises_udp_scan_alert_and_never_blocks_it(
+    lab: dict[str, str], tmp_path: Path
+) -> None:
+    """Real datagrams to 20 closed ports, sensor in ENFORCE mode: one udp_scan
+    alert with kernel-confirmed closed ports, and no block (ADR-0001: a UDP
+    source is never verified)."""
+    sensor, sock = _enforce_sensor(tmp_path)
+    try:
+        in_ns(NS_A, "import socket,time;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\n"
+                    "for p in range(8001,8021):\n"
+                    f"  s.sendto(b'',('{SENSOR_IP}',p));time.sleep(0.02)")  # fmt: skip
+        time.sleep(1.0)
+        from pwdog.control import request
+
+        status = request(sock, "status")["data"]
+        assert status["egress"] == "tcx" and status["udp_datagrams"] == 20
+        # 10 ports, then again at 20 (the count doubled): the Phase 2 rule
+        assert status["alert_types"] == {"udp_scan": 2} and status["blocks_active"] == 0
+        assert request(sock, "blocks")["data"] == []
+    finally:
+        sensor.terminate()
+        out, err = sensor.communicate(timeout=10)
+    records = [json.loads(x) for x in out.splitlines() if x.startswith("{")]
+    alerts = [r for r in records if r.get("event") == "alert"]
+    assert [a["distinct_ports"] for a in alerts] == [10, 20], out + err
+    a = alerts[0]
+    assert a["type"] == "udp_scan" and a["src"] == ATTACKER_IP
+    assert a["source_verifiable"] is False and a["empty_datagrams"] == 10
+    assert a["closed_ports"] >= 1  # on a real host the ICMP rate limit makes it a sample
+    assert a["identity"] == "unverified"
+    assert not [r for r in records if r.get("event") in ("block", "would_block")]

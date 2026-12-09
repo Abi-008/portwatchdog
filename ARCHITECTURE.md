@@ -30,6 +30,9 @@ as Mermaid diagrams, plus the block decision and the privilege timeline.
   │  2. source in blocklist map and not expired? → XDP_DROP            │
   │  3. report TCP header / fragment / first 2 payload segments        │
   │     of watched DNS+HTTP flows → ring buffer          → XDP_PASS    │
+  │  4. UDP: one event per new (source, port), unless a reply to us    │
+  │ TCX egress (same NIC, ADR-0024): our own UDP → udp_out map;        │
+  │   ICMP port unreachable we send → "port probed and closed" event   │
   │ tp_btf/inet_sock_set_state → "handshake completed" (verified) and  │
   │                              "we connected out" (local) events     │
   └──────────┬──────────────────────────────────────▲──────────────────┘
@@ -39,7 +42,8 @@ as Mermaid diagrams, plus the block decision and the privilege timeline.
   │                   block/unblock/stats in (fixed 3-command protocol)│
   │ sensor (Python, zero capabilities after start-up):                 │
   │   flow_table  → per-flow TCP state, per-source evidence, bounded   │
-  │   detectors   → signature, slow scan, fragment, DNS/HTTP (app)     │
+  │   detectors   → signature, slow scan, fragment, DNS/HTTP (app),    │
+  │                 UDP scan (fast + slow, alert-only)                 │
   │   profiler    → decaying threat score, identity, GeoIP, TTL hint   │
   │   gate        → connection-bound evidence + verified + protected   │
   │                 + breaker → block with TTL and evidence            │
@@ -62,6 +66,7 @@ Module layout:
 | `src/pwdog/signature_scan_detector.py` | Flag-based scan classification | 2 |
 | `src/pwdog/slow_scan_detector.py` | Low-and-slow scans | 3 |
 | `src/pwdog/fragment_detector.py` | Tiny/overlapping fragments, hidden-header rebuild | 3 |
+| `src/pwdog/udp_scan_detector.py` | UDP port scans: fast, slow and traceroute rules over XDP + ICMP-unreachable evidence; alert-only | ADR-0024 |
 | `src/pwdog/app_detector.py` | DNS (AXFR/ANY/version) and HTTP (tools, paths, sweeps, spoof headers) recon | 4 |
 | `src/pwdog/logger.py` | Event classification, JSONL files, SQLite `logs.db`, rotation, retention, hash chain | 5 |
 | `src/pwdog/logs.py` | Read-only log query tool (`tail`, `query`, `stats`, `verify`) | 5 |
@@ -118,6 +123,7 @@ Each row is a deliberate deviation from the original architecture, with the reas
 | No way to see why an IP was blocked, or to undo it except by hand | Evidence on every block; `ctl blocks/unblock/unblock_all`; stopping the sensor lifts all | Explainable and reversible enforcement | ADR-0020 |
 | `portwatchdog.service` runs the engine as root | Unit runs as user `pwdog` with 3 ambient caps, NoNewPrivileges and a strict sandbox; loader and sensor both drop to zero capabilities after attach | A compromise of the running service gets no capability and no way to gain one | ADR-0021 |
 | Engine as root with full network access; attacker IPs sent to ipinfo.io | Service may create no IP socket and its cgroup drops every IP packet; addresses read over rtnetlink; `pwdog status` shows the sandbox | The process that parses attacker bytes can't reach the network even if compromised; "no egress" is enforced by the kernel, not just the code | ADR-0023 |
+| No UDP scan detection | XDP counts new (source, port) pairs; a TCX egress program filters out replies to our own UDP and reports each ICMP port unreachable we send; alert-only | Catches `nmap -sU` (fast and -T1) without turning every DNS server into a "scanner"; a forgeable UDP source can never be blocked | ADR-0024 |
 | Tested by hand with Nmap timing variants and hping3; "some false positives" | Scored matrix: 6 scan types x T1-T5, evasion tricks, hping3, benign traffic and gaps as INFO, one source address per cell, latency per scan | Every claim about coverage and false positives is a reproducible table | ADR-0022 |
 | Restart forgets every open connection | Connections open at start-up seeded from `/proc/net/tcp` | A restart no longer turns busy peers into ACK/Maimon "scanners" | ADR-0022 |
 | `portwatchdog` CLI is an exec manager running `portwall` commands | `pwdog` CLI with no privilege: socket requests and read-only files; access through the `pwdog` group | No privileged CLI, nothing to inject into | ADR-0021 |
@@ -514,4 +520,40 @@ Each row is a deliberate deviation from the original architecture, with the reas
   limits. Deeper interview Q&A lives in the separate study guide.
 - **Checks:** every relative link resolves (checked by script). Commands
   and numbers were checked against the live service on pwdog-dev.
+
+### After Phase 12: UDP scan detection (`src/pwdog/udp_scan_detector.py`, `bpf/pwdog.bpf.c`, `bpf/pwdog_loader.c`)
+
+- **Purpose.** Close the biggest gap the Phase 11 matrix recorded:
+  `nmap -sU` and hand-made UDP sweeps were invisible.
+- **Kernel (ADR-0024).**
+  - XDP: every unfragmented UDP datagram becomes an event (no payload) at
+    most once a second per (source, destination, port), unless it answers
+    a datagram we sent (`udp_is_reply`, 180 s).
+  - New `pwdog_egress` (TCX egress, same NIC, link-based so it detaches
+    with the loader): records our outbound UDP in `udp_out`, and reports
+    every ICMP/ICMPv6 port unreachable we send with the quoted probe's
+    addresses and ports. Never drops; returns `TCX_NEXT`.
+  - `udp_on` is set only after egress attaches: no egress, no UDP events
+    (a resolver's answers would otherwise look like a scan). The loader
+    retries without the egress program on kernels without TCX.
+  - New counters: `udp_events`, `udp_replies`, `unreach`, `egress_udp`.
+- **Userspace.** `UdpEvent` / `UnreachEvent` parsed strictly in
+  `ingest.py`; the sensor counts only datagrams to this host's unicast
+  addresses; `UdpScanDetector` raises `udp_scan` (10 ports / 60 s,
+  doubling re-alert), `udp_slow_scan` (8 ports / hour, fast rule silent)
+  and `udp_traceroute` (low). Config section `detection.udp`. Alerts carry
+  `closed_ports`, `empty_datagrams` and `source_verifiable: false`.
+  `pwdog status` shows the egress state and UDP counters.
+- **Security.** Alert-only by construction: the gate acts only on
+  connection-bound TCP evidence (ADR-0020), so no UDP alert can block,
+  in any mode. Same capabilities and sandbox as before.
+- **Tests.** `tests/test_udp_scan_detector.py` (20); kernel tests: one
+  event per port per second, ICMP unreachable with the quoted ports, IPv6
+  (skipped on kernels without IPv6), answered and late-answered lookups
+  produce nothing, a UDP scan in enforce mode alerts and blocks nothing.
+  Harness: suite `udp`, `local --udp-peer`; the old UDP INFO rows
+  (`udp`, `hp_udp`) are scored now.
+- **Results.** Lab: UDP suite 15/15, full regression 85/85, 0 false
+  positives, median 0.2 s, `-T1` at 135 s, `ringbuf_full` 0
+  (`notes/harness/results-udp.md`, `results-full-udp.md`).
 

@@ -1,0 +1,205 @@
+{
+  "target": "10.10.10.10",
+  "own": "10.10.10.20",
+  "scenarios": [
+    {
+      "name": "udp",
+      "suite": "evasion",
+      "expect": [
+        "udp_scan"
+      ],
+      "srcs": [
+        "10.10.10.100"
+      ],
+      "info": false,
+      "benign": false,
+      "start": 1796843424.2226942,
+      "end": 1796843425.0235887,
+      "rc": 0,
+      "what": "UDP scan, 20 ports (ADR-0024; was a gap until then)"
+    },
+    {
+      "name": "hp_udp",
+      "suite": "hping",
+      "expect": [
+        "udp_scan"
+      ],
+      "srcs": [
+        "10.10.10.101"
+      ],
+      "info": false,
+      "benign": false,
+      "start": 1796843428.0238738,
+      "end": 1796843429.4971495,
+      "rc": 1,
+      "what": "20 empty UDP datagrams to consecutive ports (ADR-0024)"
+    },
+    {
+      "name": "udp_T1",
+      "suite": "udp",
+      "expect": [
+        "udp_slow_scan"
+      ],
+      "srcs": [
+        "10.10.10.102"
+      ],
+      "info": false,
+      "benign": false,
+      "start": 1796843432.4973729,
+      "end": 1796843642.8681767,
+      "rc": 0,
+      "what": "UDP scan -T1 (sneaky, 15 s apart), 12 ports"
+    },
+    {
+      "name": "udp_T2",
+      "suite": "udp",
+      "expect": [
+        "udp_scan"
+      ],
+      "srcs": [
+        "10.10.10.103"
+      ],
+      "info": false,
+      "benign": false,
+      "start": 1796843645.8684754,
+      "end": 1796843654.8364062,
+      "rc": 0,
+      "what": "UDP scan -T2, 20 ports"
+    },
+    {
+      "name": "udp_T3",
+      "suite": "udp",
+      "expect": [
+        "udp_scan"
+      ],
+      "srcs": [
+        "10.10.10.104"
+      ],
+      "info": false,
+      "benign": false,
+      "start": 1796843657.83679,
+      "end": 1796843658.2000632,
+      "rc": 0,
+      "what": "UDP scan -T3, 20 ports"
+    },
+    {
+      "name": "udp_T4",
+      "suite": "udp",
+      "expect": [
+        "udp_scan"
+      ],
+      "srcs": [
+        "10.10.10.105"
+      ],
+      "info": false,
+      "benign": false,
+      "start": 1796843661.2002969,
+      "end": 1796843661.5430386,
+      "rc": 0,
+      "what": "UDP scan -T4, 20 ports"
+    },
+    {
+      "name": "udp_T5",
+      "suite": "udp",
+      "expect": [
+        "udp_scan"
+      ],
+      "srcs": [
+        "10.10.10.106"
+      ],
+      "info": false,
+      "benign": false,
+      "start": 1796843664.543218,
+      "end": 1796843665.0173473,
+      "rc": 0,
+      "what": "UDP scan -T5, 20 ports"
+    },
+    {
+      "name": "udp_top",
+      "suite": "udp",
+      "expect": [
+        "udp_scan",
+        "dns_version_probe"
+      ],
+      "srcs": [
+        "10.10.10.107"
+      ],
+      "info": false,
+      "benign": false,
+      "start": 1796843668.0176222,
+      "end": 1796843668.9621382,
+      "rc": 0,
+      "what": "UDP scan of the 100 most common UDP ports (protocol payloads)"
+    },
+    {
+      "name": "udp_under",
+      "suite": "udp",
+      "expect": [],
+      "srcs": [
+        "10.10.10.108"
+      ],
+      "info": false,
+      "benign": false,
+      "start": 1796843671.9624856,
+      "end": 1796843672.3087726,
+      "rc": 0,
+      "what": "UDP scan of 9 ports: one under the threshold, silent by design"
+    },
+    {
+      "name": "udp_services",
+      "suite": "udp",
+      "expect": [],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "benign": true,
+      "start": 1796843675.3089585,
+      "end": 1796843682.348481,
+      "rc": 0,
+      "what": "a user querying 5 UDP services (DNS, NTP, SNMP, syslog, mDNS) once each"
+    },
+    {
+      "name": "udp_dns_burst",
+      "suite": "udp",
+      "expect": [],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "benign": true,
+      "start": 1796843685.3489177,
+      "end": 1796843695.7192082,
+      "rc": 0,
+      "what": "200 DNS lookups to 8053, each from a new random source port"
+    },
+    {
+      "name": "udp_mdns",
+      "suite": "udp",
+      "expect": [],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "benign": true,
+      "start": 1796843698.7194088,
+      "end": 1796843719.8396318,
+      "rc": 0,
+      "what": "30 mDNS queries to 224.0.0.251:5353 (multicast)"
+    },
+    {
+      "name": "udp_broadcast",
+      "suite": "udp",
+      "expect": [],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "benign": true,
+      "start": 1796843722.8398836,
+      "end": 1796843734.8819504,
+      "rc": 0,
+      "what": "datagrams to 20 ports of the lab broadcast address (NetBIOS-style chatter)"
+    }
+  ]
+}

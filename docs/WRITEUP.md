@@ -35,9 +35,9 @@ Pick 3-4.
   types × timings, decoys, fragments, bad checksums, hping3 probes, benign
   traffic, and explicit coverage gaps. Each scenario uses its own source
   address and reports time to first alert. It found 4 real flaws, which
-  were fixed before release. 455 automated tests, 30 of which load the
+  were fixed before release. 487 automated tests, 35 of which load the
   real XDP program in network namespaces.
-- Recorded **23 architecture decision records**. They cover the
+- Recorded **24 architecture decision records**. They cover the
   tamper-evident SHA-256 hash-chained event log, the peer-credential-
   authenticated control socket, offline GeoIP enrichment and
   rate-limited desktop alerting.
@@ -137,7 +137,7 @@ Also found and fixed in earlier phases:
 | Logs | Plain files + SQLite | Hash-chained SQLite + files, verifiable, hardened paths |
 | Operator interface | CLI shells out to `portwall block-ip` as root | Unprivileged CLI over a peer-credential socket, fixed command table |
 | Alerts | Root process sets DISPLAY and runs notify-send | User service, read-only, rate-limited, safe text |
-| Testing | Nmap and hping3 by hand, "some false positives" | 71-scenario scored matrix, 0 false positives, 455 automated tests |
+| Testing | Nmap and hping3 by hand, "some false positives" | 71-scenario scored matrix, 0 false positives, 487 automated tests |
 
 The full table, with reasons and ADR links, is in [ARCHITECTURE.md](../ARCHITECTURE.md#changes-from-v1-interview-material).
 
@@ -158,12 +158,13 @@ The full table, with reasons and ADR links, is in [ARCHITECTURE.md](../ARCHITECT
 - Privileges: 3 capabilities for under 1 s at start-up (0.8-0.9 s
   measured), then 0. `systemd-analyze
   security` 1.3 (1.8 before the network lockdown).
-- 455 tests (30 kernel), 23 ADRs, about 6k lines of Python and 1.1k of C.
+- 487 tests (35 kernel), 24 ADRs, about 6.7k lines of Python and 1.5k of C.
 
 ## Known limits (say them before you're asked)
 
-- TCP only. UDP, SCTP, IP-protocol and ICMP scans are not detected, and
-  the matrix lists them as gaps.
+- TCP and UDP only. SCTP, IP-protocol and ICMP scans are not detected,
+  and the matrix lists them as gaps. UDP scans alert but never block
+  (a UDP source can't be proven).
 - Host-based: it protects one machine, not a network.
 - Port scans alone never cause a block, even from a verified address.
   A scanner that never completes a handshake is alerted on, never
