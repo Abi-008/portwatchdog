@@ -71,3 +71,35 @@ stray alerts (from addresses no scenario used): 0
 Service after the run: active, NRestarts=0, log errors 0, control refusals 0,
 57 alerts, enforcement would_block 1 (alert_only mode), stray alerts 0,
 false positives 0 (benign scenario raised nothing).
+
+## Kernel counters fresh in `pwdog status` (4312fc6)
+
+Service reinstalled by Abi (`make install-service`) from claude/project-thread-4oc7q4 at
+4312fc6 (installed sensor.py contains STATS_POLL). Two status runs 14 s apart, with
+`sudo nmap -sS -p 1-200 10.10.10.10` from Kali in between:
+
+    $ sg pwdog -c "pwdog status"   # run 1
+    PortWatchdog 0.1.0  up 28s  mode alert_only
+    interface ens160 (native XDP)  local 10.10.10.10, fe80::5f4:6c28:503d:95d9
+    packets 0  flows 0  alerts 0  profiles 47 (2 high risk)
+    geoip DBIP-City-Lite 2026-12-01 + DBIP-ASN-Lite (compat=GeoLite2-ASN) 2026-12-01  log errors 0  control refusals 0
+    network sandbox: IP sockets refused (no egress possible)
+    enforcement: 0 active blocks  blocks 0  would_block 0  refused 0  unblocks 0  protected 4
+    kernel counters (2s ago): packets 0, tcp_events 0, ringbuf_full 0, block_drops 0, malformed 0, fragments 0, non_tcp 0, verified 0, local 5, ipv6_ext 0, payloads 0
+
+    $ sg pwdog -c "pwdog status"   # run 2, after nmap -sS -p 1-200 from Kali + 12 s
+    PortWatchdog 0.1.0  up 42s  mode alert_only
+    interface ens160 (native XDP)  local 10.10.10.10, fe80::5f4:6c28:503d:95d9
+    packets 224  flows 201  alerts 5  profiles 47 (2 high risk)
+    geoip DBIP-City-Lite 2026-12-01 + DBIP-ASN-Lite (compat=GeoLite2-ASN) 2026-12-01  log errors 0  control refusals 0
+    network sandbox: IP sockets refused (no egress possible)
+    enforcement: 0 active blocks  blocks 0  would_block 1  refused 0  unblocks 0  protected 4
+    alert types: syn_scan 5
+    kernel counters (5s ago): packets 225, tcp_events 224, ringbuf_full 0, block_drops 0, malformed 0, fragments 0, non_tcp 0, verified 0, local 7, ipv6_ext 0, payloads 0
+
+    $ journalctl -u pwdog --since -5min -o cat | grep -c loader_stats
+    0
+
+Result: the counters line is fresh (2 s and 5 s old, both <= 6 s); kernel packets (225) >=
+main packets (224) and rose from 0 to 225 between runs; the sandbox line still reads
+"IP sockets refused"; no loader_stats journal spam. The scan raised syn_scan (5 alerts).
