@@ -3,14 +3,16 @@
  * pwdog-loader: the only privileged part of PortWatchdog (ADR-0010, ADR-0011).
  *
  *   1. With CAP_BPF + CAP_NET_ADMIN + CAP_PERFMON: load the BPF object,
- *      attach XDP to one interface and the verification tracepoint.
+ *      attach XDP to one interface, the TCX egress program to the same
+ *      interface (ADR-0024) and the verification tracepoint.
  *   2. Drop EVERY capability and set no_new_privs. From here on it only uses
  *      file descriptors it already holds, which need no privilege (kernel 6.5+).
  *   3. Loop: ring-buffer events -> JSON lines on stdout
- *            (packet, fragment, payload, verified, local_established);
+ *            (packet, fragment, payload, verified, local_established,
+ *             udp, unreach);
  *            commands on stdin   -> blocklist map updates.
  *
- * XDP is attached through a BPF link, which the kernel removes when the last
+ * XDP and TCX are attached through BPF links, which the kernel removes when the last
  * fd to it closes. So if this process exits for any reason, even SIGKILL or a
  * crash, the XDP program and every block go with it: the host fails OPEN,
  * never stuck behind a stale block (safe rollback, Phase 9 goal).
@@ -29,6 +31,7 @@
 #include <linux/capability.h>
 #include <net/if.h>
 #include <poll.h>
+#include <stdbool.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -149,6 +152,16 @@ static int handle_event(void *ctx, void *data, size_t size)
 		       (unsigned long long)ev->ts_ns, src, dst, ev->frag_id, ev->frag_off,
 		       ev->frag_len, ev->frag & PWDOG_FRAG_MF ? 1 : 0, ev->l4_proto,
 		       ev->ttl, hex);
+	} else if (ev->kind == PWDOG_EV_UDP) {
+		printf("{\"kind\":\"udp\",\"ts_ns\":%llu,\"src\":\"%s\",\"dst\":\"%s\","
+		       "\"sport\":%u,\"dport\":%u,\"ttl\":%u,\"ip_id\":%u,\"len\":%u,"
+		       "\"ip_len\":%u,\"ifindex\":%u}\n",
+		       (unsigned long long)ev->ts_ns, src, dst, ev->sport, ev->dport, ev->ttl,
+		       ev->ip_id, ev->window, ev->ip_len, ev->ifindex);
+	} else if (ev->kind == PWDOG_EV_UNREACH) {
+		printf("{\"kind\":\"unreach\",\"ts_ns\":%llu,\"src\":\"%s\",\"dst\":\"%s\","
+		       "\"sport\":%u,\"dport\":%u,\"proto\":%u}\n",
+		       (unsigned long long)ev->ts_ns, src, dst, ev->sport, ev->dport, ev->l4_proto);
 	} else if (ev->kind == PWDOG_EV_VERIFIED || ev->kind == PWDOG_EV_LOCAL) {
 		printf("{\"kind\":\"%s\",\"ts_ns\":%llu,\"src\":\"%s\",\"dst\":\"%s\","
 		       "\"sport\":%u,\"dport\":%u}\n",
@@ -186,6 +199,7 @@ static void print_stats(struct pwdog_bpf *skel)
 	static const char *names[STAT__MAX] = {
 		"packets", "tcp_events", "ringbuf_full", "block_drops",
 		"malformed", "fragments", "non_tcp", "verified", "local", "ipv6_ext", "payloads",
+		"udp_events", "udp_replies", "unreach", "egress_udp",
 	};
 	int ncpu = libbpf_num_possible_cpus();
 	if (ncpu <= 0 || ncpu > 4096)
@@ -334,7 +348,8 @@ int main(int argc, char **argv)
 	int n_tcp = 0, n_udp = 0;
 	struct pwdog_bpf *skel = NULL;
 	struct ring_buffer *rb = NULL;
-	struct bpf_link *xdp_link = NULL;
+	struct bpf_link *xdp_link = NULL, *tcx_link = NULL;
+	bool with_egress = false;
 	char line[MAX_LINE];
 	size_t used = 0;
 	int ret = 1;
@@ -376,16 +391,32 @@ int main(int argc, char **argv)
 	}
 
 	/* ---- privileged phase ---- */
-	skel = pwdog_bpf__open();
-	if (!skel) {
-		fprintf(stderr, "pwdog-loader: open failed: %s\n", strerror(errno));
-		goto out;
-	}
-	skel->rodata->target_netns = (__u32)ns.st_ino;   /* baked in before the verifier runs */
-	if (pwdog_bpf__load(skel)) {
-		fprintf(stderr, "pwdog-loader: load failed: %s (need CAP_BPF, CAP_PERFMON)\n",
-			strerror(errno));
-		goto out;
+	/* Two tries: a kernel older than 6.6 has no TCX and refuses the egress
+	 * program, which would sink the whole object. The second try leaves it
+	 * out; TCP detection is unaffected and UDP reporting stays off. */
+	for (int attempt = 0; attempt < 2; attempt++) {
+		skel = pwdog_bpf__open();
+		if (!skel) {
+			fprintf(stderr, "pwdog-loader: open failed: %s\n", strerror(errno));
+			goto out;
+		}
+		skel->rodata->target_netns = (__u32)ns.st_ino;   /* baked in before the verifier runs */
+		if (attempt == 1)
+			bpf_program__set_autoload(skel->progs.pwdog_egress, false);
+		if (pwdog_bpf__load(skel) == 0) {
+			with_egress = attempt == 0;
+			break;
+		}
+		int err = errno;
+		pwdog_bpf__destroy(skel);
+		skel = NULL;
+		if (attempt == 1) {
+			fprintf(stderr, "pwdog-loader: load failed: %s (need CAP_BPF, CAP_PERFMON)\n",
+				strerror(err));
+			goto out;
+		}
+		fprintf(stderr, "pwdog-loader: load with the egress program failed (%s); "
+			"retrying without it: UDP scan detection off\n", strerror(err));
 	}
 	/* Watched application ports, set before the program sees a packet. */
 	for (int i = 0; i < n_tcp + n_udp; i++) {
@@ -403,6 +434,20 @@ int main(int argc, char **argv)
 		fprintf(stderr, "pwdog-loader: XDP attach to %s failed: %s (need CAP_NET_ADMIN)\n",
 			iface, strerror(errno));
 		goto out;
+	}
+	/* Egress on the same NIC (ADR-0024). Failure is not fatal: XDP and the
+	 * tracepoint still work; UDP reporting stays off (udp_on = 0), because
+	 * without udp_out every DNS answer we receive would look like a probe. */
+	const char *egress = "off";
+	if (with_egress) {
+		tcx_link = bpf_program__attach_tcx(skel->progs.pwdog_egress, (int)ifindex, NULL);
+		if (tcx_link) {
+			skel->bss->udp_on = 1;
+			egress = "tcx";
+		} else {
+			fprintf(stderr, "pwdog-loader: TCX egress attach to %s failed: %s; "
+				"UDP scan detection off\n", iface, strerror(errno));
+		}
 	}
 	skel->links.pwdog_verify = bpf_program__attach(skel->progs.pwdog_verify);
 	if (!skel->links.pwdog_verify) {
@@ -430,7 +475,7 @@ int main(int argc, char **argv)
 
 	printf("{\"kind\":\"ready\",\"iface\":");
 	json_str(iface);
-	printf(",\"ifindex\":%u,\"mode\":\"%s\"}\n", ifindex, mode);
+	printf(",\"ifindex\":%u,\"mode\":\"%s\",\"egress\":\"%s\"}\n", ifindex, mode, egress);
 
 	struct pollfd fds[2] = {
 		{ .fd = ring_buffer__epoll_fd(rb), .events = POLLIN },
@@ -474,6 +519,7 @@ int main(int argc, char **argv)
 	ret = 0;
 out:
 	ring_buffer__free(rb);
+	bpf_link__destroy(tcx_link);
 	bpf_link__destroy(xdp_link);   /* detach: traffic flows normally again */
 	pwdog_bpf__destroy(skel);
 	return ret;

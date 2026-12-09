@@ -37,6 +37,13 @@ def _status(d: dict[str, Any]) -> str:
         f"geoip {d['geoip'] or 'off'}  log errors {d['log_errors']}  "
         f"control refusals {d['control_refused']}",
     ]
+    if "egress" in d:  # ADR-0024; older sensors don't report it
+        lines.append(
+            f"udp: {d.get('udp_datagrams', 0)} datagrams  "
+            f"{d.get('udp_unreachables', 0)} port-unreachables sent"
+            if d["egress"] == "tcx"
+            else "udp: detection OFF (egress program not attached; see the loader's log)"
+        )
     if "ip_sockets_refused" in d:  # ADR-0023; older sensors don't report it
         lines.append(
             "network sandbox: IP sockets refused (no egress possible)"

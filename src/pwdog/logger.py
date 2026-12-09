@@ -75,12 +75,15 @@ SEVERITY = {
     "maimon_scan": "medium",
     "ack_scan": "medium",
     "slow_scan": "medium",
+    "udp_scan": "medium",
+    "udp_slow_scan": "medium",
     "http_path_sweep": "medium",
     "http_scanner_ua": "medium",
     "dns_version_probe": "medium",
     "dns_any_query": "low",
+    "udp_traceroute": "low",
 }
-NETWORK_EVENTS = {"packet", "fragment", "verified"}
+NETWORK_EVENTS = {"packet", "fragment", "verified", "udp", "unreach"}
 BLOCK_EVENTS = {
     "block", "unblock", "loader_expired", "would_block", "block_refused",
     "enforcement_paused", "enforcement_resumed",

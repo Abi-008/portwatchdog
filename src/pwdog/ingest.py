@@ -97,6 +97,36 @@ class PayloadEvent:
 
 
 @dataclass(frozen=True)
+class UdpEvent:
+    """An inbound UDP datagram to a (source, port) not reported in the last
+    second, that does not answer a datagram we sent (ADR-0024)."""
+
+    ts: float
+    src: Addr
+    sport: int
+    dst: Addr
+    dport: int
+    ttl: int
+    ip_id: int
+    length: int  # UDP payload bytes (0 = an empty probe)
+
+
+@dataclass(frozen=True)
+class UnreachEvent:
+    """We sent ICMP port unreachable: `src` probed our closed UDP port `dport`.
+
+    Fields are the QUOTED datagram's, as our own kernel received it: the
+    port really was probed and is closed. `src` is still only what the
+    prober wrote (UDP sources are forgeable; ADR-0001)."""
+
+    ts: float
+    src: Addr
+    sport: int
+    dst: Addr
+    dport: int
+
+
+@dataclass(frozen=True)
 class ControlEvent:
     """ready / ack / stats / expired / error lines from the loader."""
 
@@ -104,7 +134,16 @@ class ControlEvent:
     data: dict[str, object]
 
 
-Event = PacketEvent | FragmentEvent | PayloadEvent | VerifiedEvent | LocalEvent | ControlEvent
+Event = (
+    PacketEvent
+    | FragmentEvent
+    | PayloadEvent
+    | VerifiedEvent
+    | LocalEvent
+    | UdpEvent
+    | UnreachEvent
+    | ControlEvent
+)
 FRAG_DATA_MAX = 24
 PAYLOAD_MAX = 512
 _HEX = frozenset("0123456789abcdef")
@@ -202,6 +241,27 @@ def parse_line(line: str) -> Event:
             seq=_uint(obj, "seq", 32),
             data=_hex(obj, "data", PAYLOAD_MAX),
         )
+    if kind == "udp":
+        return UdpEvent(
+            ts=_uint(obj, "ts_ns", 64) / 1e9,
+            src=_addr(obj, "src"),
+            sport=_uint(obj, "sport", 16),
+            dst=_addr(obj, "dst"),
+            dport=_uint(obj, "dport", 16),
+            ttl=_uint(obj, "ttl", 8),
+            ip_id=_uint(obj, "ip_id", 16),
+            length=_uint(obj, "len", 16),
+        )
+    if kind == "unreach":
+        if _uint(obj, "proto", 8) != 17:
+            raise IngestError("unreach for a protocol other than UDP")
+        return UnreachEvent(
+            ts=_uint(obj, "ts_ns", 64) / 1e9,
+            src=_addr(obj, "src"),
+            sport=_uint(obj, "sport", 16),
+            dst=_addr(obj, "dst"),
+            dport=_uint(obj, "dport", 16),
+        )
     if kind == "verified":
         return VerifiedEvent(
             ts=_uint(obj, "ts_ns", 64) / 1e9,
@@ -255,6 +315,8 @@ class Loader:
         self._buf = ""
         ready = self._wait_for("ready", ready_timeout)
         self.mode = str(ready.data.get("mode", "unknown"))
+        # "tcx" when the egress program is attached (UDP detection on), else "off".
+        self.egress = str(ready.data.get("egress", "off"))
         self.ifindex = ready.data.get("ifindex")
 
     # -------------------------------------------------------------- reading

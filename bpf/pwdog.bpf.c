@@ -8,8 +8,19 @@
  *                   3. IP fragment? -> report the piece (Phase 3, ADR-0014)
  *                   4. TCP? -> push a compact event to the ring buffer
  *                   5. DNS/HTTP to a watched port? -> its first bytes (Phase 4, ADR-0015)
+ *                   6. UDP? -> one event per new (source, port), unless it
+ *                      answers a datagram we sent (ADR-0024)
  *                 Everything else -> XDP_PASS. This program never decides to
  *                 block; it only enforces what userspace put in the blocklist.
+ *
+ *  pwdog_egress   TCX egress program on the same NIC (ADR-0024). Sees what
+ *                 this host SENDS, which XDP (ingress only) never does:
+ *                   - our own UDP datagrams: remembered in udp_out, so the
+ *                     replies to them (DNS, NTP answers) are not probes
+ *                   - ICMP / ICMPv6 port unreachable: our kernel telling a
+ *                     prober "nothing listens on that UDP port". Reported
+ *                     with the quoted datagram's addresses and ports.
+ *                 It never drops or changes a packet (TCX_NEXT always).
  *
  *  pwdog_verify   BTF tracepoint inet_sock_set_state. Reports a TCP socket
  *                 moving SYN_RECV -> ESTABLISHED: the kernel itself checked
@@ -38,6 +49,12 @@
 #define IP_OFFMASK   0x1FFF
 #define PROTO_TCP    6
 #define PROTO_UDP    17
+#define PROTO_ICMP   1
+#define PROTO_ICMPV6 58
+#define ICMP_DEST_UNREACH   3   /* ICMPv4 type */
+#define ICMP_PORT_UNREACH   3   /* ICMPv4 code */
+#define ICMPV6_DEST_UNREACH 1   /* ICMPv6 type */
+#define ICMPV6_PORT_UNREACH 4   /* ICMPv6 code */
 #define NH_HOP       0    /* IPv6 hop-by-hop options   */
 #define NH_ROUTING   43   /* IPv6 routing header       */
 #define NH_FRAGMENT  44   /* IPv6 fragment header      */
@@ -57,6 +74,12 @@ char LICENSE[] SEC("license") = "Dual MIT/GPL";
  * Tracepoints fire for every socket on the machine, in every namespace
  * (containers included); only sockets in ours describe this sensor's host. */
 const volatile __u32 target_netns = 0;
+
+/* Set by the loader to 1 only once the egress program is attached. Without
+ * egress there is no udp_out, so replies to our own DNS lookups would look
+ * like a scan of our ephemeral ports: better to report no UDP at all
+ * (fail quiet, said so in the loader's "ready" line) than to cry wolf. */
+volatile __u32 udp_on = 0;
 
 /* Kernel -> userspace events. 4 MiB: a burst of ~60k events before loss. */
 struct {
@@ -90,6 +113,25 @@ struct {
 	__type(key, struct pwdog_flowkey);
 	__type(value, __u8);
 } payload_flows SEC(".maps");
+
+/* UDP we sent, by (local addr, local port, peer addr, peer port), value =
+ * when (CLOCK_MONOTONIC ns). Written by pwdog_egress, read by XDP. LRU: a
+ * host talking to many peers recycles entries, never grows the map. */
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 65536);
+	__type(key, struct pwdog_flowkey);
+	__type(value, __u64);
+} udp_out SEC(".maps");
+
+/* When each (source, destination, port) was last reported. LRU, as above:
+ * a scan of 65535 ports from many sources only recycles entries. */
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 65536);
+	__type(key, struct pwdog_flowkey);
+	__type(value, __u64);
+} udp_seen SEC(".maps");
 
 /* Counters, one slot per CPU so increments never contend. */
 struct {
@@ -212,6 +254,75 @@ static __always_inline void report_payload(struct xdp_md *ctx, struct pwdog_addr
 	ev->caplen = i;
 	bpf_ringbuf_submit(ev, 0);
 	bump(STAT_PAYLOADS);
+}
+
+/* Was the datagram (peer:pport -> local:lport) an answer to one we sent from
+ * lport to peer:pport recently? Keys are written by pwdog_egress. */
+static __always_inline int udp_is_reply(__u8 family, const __u8 *peer, __u16 pport,
+					const __u8 *local, __u16 lport, __u64 now)
+{
+	struct pwdog_flowkey k = {};
+	__u64 *t;
+
+	k.family = family;
+	k.sport = lport;
+	k.dport = pport;
+	__builtin_memcpy(k.saddr, local, 16);
+	__builtin_memcpy(k.daddr, peer, 16);
+	t = bpf_map_lookup_elem(&udp_out, &k);
+	return t && now - *t < PWDOG_UDP_REPLY_NS;
+}
+
+/* Report one inbound UDP datagram, at most once a second per (source,
+ * destination, port). The payload is not copied: the scan signal is WHICH
+ * ports one source touches, and how much it sent (nmap's default probe to
+ * a port it has no payload for is empty). */
+static __always_inline void report_udp(struct xdp_md *ctx, struct pwdog_addr *src,
+				       const __u8 *daddr, __u8 ttl, __u16 ip_id, __u16 ip_len,
+				       __u16 frag, __u16 sport, __u16 dport, __u32 plen)
+{
+	struct pwdog_flowkey k = {};
+	struct pwdog_event *ev;
+	__u64 now = bpf_ktime_get_ns(), *t;
+
+	if (udp_is_reply(src->family, src->addr, sport, daddr, dport, now)) {
+		bump(STAT_UDP_REPLIES);
+		return;
+	}
+	k.family = src->family;
+	k.dport = dport;
+	__builtin_memcpy(k.saddr, src->addr, 16);
+	__builtin_memcpy(k.daddr, daddr, 16);
+	t = bpf_map_lookup_elem(&udp_seen, &k);
+	if (t && now - *t < PWDOG_UDP_REPORT_NS)
+		return;
+	if (t)
+		*t = now;
+	else
+		bpf_map_update_elem(&udp_seen, &k, &now, BPF_ANY);
+
+	ev = bpf_ringbuf_reserve(&events, sizeof(*ev), 0);
+	if (!ev) {
+		bump(STAT_RB_FULL);
+		return;
+	}
+	__builtin_memset(ev, 0, sizeof(*ev));
+	ev->ts_ns = now;
+	ev->kind = PWDOG_EV_UDP;
+	ev->family = src->family;
+	ev->ttl = ttl;
+	ev->sport = sport;
+	ev->dport = dport;
+	ev->ip_id = ip_id;
+	ev->window = plen > 0xffff ? 0xffff : plen;
+	ev->frag = frag;
+	ev->ip_len = ip_len;
+	ev->ifindex = ctx->ingress_ifindex;
+	ev->l4_proto = PROTO_UDP;
+	__builtin_memcpy(ev->saddr, src->addr, 16);
+	__builtin_memcpy(ev->daddr, daddr, 16);
+	bpf_ringbuf_submit(ev, 0);
+	bump(STAT_UDP_EVENTS);
 }
 
 SEC("xdp")
@@ -378,16 +489,21 @@ int pwdog_xdp(struct xdp_md *ctx)
 	}
 
 	if (l4proto == PROTO_UDP) {
-		/* UDP: only watched ports (DNS) matter, and only their payload. */
+		/* UDP: every new (source, port) for the scan detector (ADR-0024),
+		 * plus the payload of watched ports (DNS, Phase 4). */
 		struct udphdr *udp = l4;
 		if ((void *)(udp + 1) > data_end || l4_len < sizeof(*udp)) {
 			bump(STAT_MALFORMED);
 			return XDP_PASS;
 		}
+		__u16 us = bpf_ntohs(udp->source);
 		__u16 ud = bpf_ntohs(udp->dest);
-		if (app_watched(ud, PWDOG_APP_UDP) && l4_len > sizeof(*udp))
-			report_payload(ctx, &src, daddr, ttl, PROTO_UDP, bpf_ntohs(udp->source),
-				       ud, 0, (__u8 *)(udp + 1), l4_len - sizeof(*udp));
+		__u32 plen = l4_len - sizeof(*udp);
+		if (udp_on)
+			report_udp(ctx, &src, daddr, ttl, ip_id, ip_len, frag, us, ud, plen);
+		if (app_watched(ud, PWDOG_APP_UDP) && plen > 0)
+			report_payload(ctx, &src, daddr, ttl, PROTO_UDP, us, ud, 0,
+				       (__u8 *)(udp + 1), plen);
 		else
 			bump(STAT_NON_TCP);
 		return XDP_PASS;
@@ -470,6 +586,169 @@ int pwdog_xdp(struct xdp_md *ctx)
 			       tdport, bpf_ntohl(tcp->seq), (__u8 *)tcp + hlen, l4_len - hlen);
 	}
 	return XDP_PASS;
+}
+
+/* ------------------------------------------------------------------ egress */
+
+/* Remember that we sent a UDP datagram local:lport -> peer:pport. Refreshed
+ * at most once a second per conversation: a QUIC upload is thousands of
+ * datagrams a second, and one write a second keeps the entry fresh. */
+static __always_inline void note_udp_out(__u8 family, const __u8 *local, const __u8 *peer,
+					 struct udphdr *udp)
+{
+	struct pwdog_flowkey k = {};
+	__u64 now = bpf_ktime_get_ns(), *t;
+
+	k.family = family;
+	k.sport = bpf_ntohs(udp->source);
+	k.dport = bpf_ntohs(udp->dest);
+	__builtin_memcpy(k.saddr, local, 16);
+	__builtin_memcpy(k.daddr, peer, 16);
+	t = bpf_map_lookup_elem(&udp_out, &k);
+	if (t) {
+		if (now - *t >= PWDOG_UDP_REPORT_NS)
+			*t = now;
+	} else {
+		bpf_map_update_elem(&udp_out, &k, &now, BPF_ANY);
+	}
+	bump(STAT_EGRESS_UDP);
+}
+
+/* Our kernel just told `prober` that nothing listens on UDP port `dport`.
+ * prober/pport/us/dport are the QUOTED datagram's fields (RFC 792: an ICMP
+ * error carries the offending IP header + its first 8 bytes, which for UDP
+ * is the whole UDP header). The quote is our own kernel's copy of a packet
+ * it really received, so it is trustworthy as a record of "this port was
+ * probed and is closed" - but its source address is still whatever the
+ * prober wrote, so it proves nothing about who they are (ADR-0001). */
+static __always_inline void report_unreach(struct __sk_buff *skb, __u8 family,
+					   const __u8 *prober, const __u8 *us,
+					   struct udphdr *qudp)
+{
+	struct pwdog_event *ev;
+	__u64 now = bpf_ktime_get_ns();
+	__u16 pport = bpf_ntohs(qudp->source), dport = bpf_ntohs(qudp->dest);
+
+	/* A late answer to a lookup we already gave up on (socket closed): the
+	 * unreachable goes to a server we talk to, not to a prober. */
+	if (udp_is_reply(family, prober, pport, us, dport, now)) {
+		bump(STAT_UDP_REPLIES);
+		return;
+	}
+	ev = bpf_ringbuf_reserve(&events, sizeof(*ev), 0);
+	if (!ev) {
+		bump(STAT_RB_FULL);
+		return;
+	}
+	__builtin_memset(ev, 0, sizeof(*ev));
+	ev->ts_ns = now;
+	ev->kind = PWDOG_EV_UNREACH;
+	ev->family = family;
+	ev->sport = pport;
+	ev->dport = dport;
+	ev->ifindex = skb->ifindex;
+	ev->l4_proto = PROTO_UDP;
+	__builtin_memcpy(ev->saddr, prober, 16);
+	__builtin_memcpy(ev->daddr, us, 16);
+	bpf_ringbuf_submit(ev, 0);
+	bump(STAT_UNREACH);
+}
+
+/* TCX (link-based TC, kernel 6.6+) on egress. Only reads; always TCX_NEXT,
+ * so the packet goes on unchanged and any other TC program still runs.
+ * Locally built UDP and ICMP error packets keep their headers in the linear
+ * part of the skb, which is what direct packet access covers; anything that
+ * does not is simply skipped (fail open: never drop, never pull). */
+SEC("tcx/egress")
+int pwdog_egress(struct __sk_buff *skb)
+{
+	void *data = (void *)(long)skb->data;
+	void *data_end = (void *)(long)skb->data_end;
+	__u8 local[16] = {}, peer[16] = {};
+	__u16 proto;
+
+	struct ethhdr *eth = data;
+	if ((void *)(eth + 1) > data_end)
+		return TCX_NEXT;
+	proto = eth->h_proto;
+	void *cursor = eth + 1;
+	if (proto == bpf_htons(ETH_P_8021Q) || proto == bpf_htons(ETH_P_8021AD)) {
+		struct vlan_hdr *vh = cursor;
+		if ((void *)(vh + 1) > data_end)
+			return TCX_NEXT;
+		proto = vh->h_vlan_encapsulated_proto;
+		cursor = vh + 1;
+	}
+
+	if (proto == bpf_htons(ETH_P_IP)) {
+		struct iphdr *ip = cursor;
+		if ((void *)(ip + 1) > data_end)
+			return TCX_NEXT;
+		__u32 ihl = ip->ihl * 4;
+		if (ihl < sizeof(*ip) || cursor + ihl > data_end)
+			return TCX_NEXT;
+		if (bpf_ntohs(ip->frag_off) & (IP_MF | IP_OFFMASK))
+			return TCX_NEXT;   /* a later fragment has no UDP/ICMP header */
+		void *l4 = cursor + ihl;
+		if (ip->protocol == PROTO_UDP) {
+			struct udphdr *udp = l4;
+			if ((void *)(udp + 1) > data_end)
+				return TCX_NEXT;
+			__builtin_memcpy(local, &ip->saddr, 4);
+			__builtin_memcpy(peer, &ip->daddr, 4);
+			note_udp_out(4, local, peer, udp);
+		} else if (ip->protocol == PROTO_ICMP) {
+			struct icmphdr *ic = l4;
+			if ((void *)(ic + 1) > data_end)
+				return TCX_NEXT;
+			if (ic->type != ICMP_DEST_UNREACH || ic->code != ICMP_PORT_UNREACH)
+				return TCX_NEXT;
+			/* The quoted IP header: validate it like any other header. */
+			struct iphdr *q = (void *)(ic + 1);
+			if ((void *)(q + 1) > data_end)
+				return TCX_NEXT;
+			__u32 qihl = q->ihl * 4;
+			if (qihl < sizeof(*q) || q->protocol != PROTO_UDP)
+				return TCX_NEXT;
+			struct udphdr *qudp = (void *)q + qihl;
+			if ((void *)(qudp + 1) > data_end)
+				return TCX_NEXT;
+			__builtin_memcpy(peer, &q->saddr, 4);
+			__builtin_memcpy(local, &q->daddr, 4);
+			report_unreach(skb, 4, peer, local, qudp);
+		}
+	} else if (proto == bpf_htons(ETH_P_IPV6)) {
+		struct ipv6hdr *ip6 = cursor;
+		if ((void *)(ip6 + 1) > data_end)
+			return TCX_NEXT;
+		/* Our own packets: no extension-header walk. The stack adds none
+		 * to plain UDP or ICMPv6 errors. */
+		if (ip6->nexthdr == PROTO_UDP) {
+			struct udphdr *udp = (void *)(ip6 + 1);
+			if ((void *)(udp + 1) > data_end)
+				return TCX_NEXT;
+			__builtin_memcpy(local, &ip6->saddr, 16);
+			__builtin_memcpy(peer, &ip6->daddr, 16);
+			note_udp_out(6, local, peer, udp);
+		} else if (ip6->nexthdr == PROTO_ICMPV6) {
+			struct icmp6hdr *ic = (void *)(ip6 + 1);
+			if ((void *)(ic + 1) > data_end)
+				return TCX_NEXT;
+			if (ic->icmp6_type != ICMPV6_DEST_UNREACH ||
+			    ic->icmp6_code != ICMPV6_PORT_UNREACH)
+				return TCX_NEXT;
+			struct ipv6hdr *q = (void *)(ic + 1);
+			if ((void *)(q + 1) > data_end || q->nexthdr != PROTO_UDP)
+				return TCX_NEXT;
+			struct udphdr *qudp = (void *)(q + 1);
+			if ((void *)(qudp + 1) > data_end)
+				return TCX_NEXT;
+			__builtin_memcpy(peer, &q->saddr, 16);
+			__builtin_memcpy(local, &q->daddr, 16);
+			report_unreach(skb, 6, peer, local, qudp);
+		}
+	}
+	return TCX_NEXT;
 }
 
 /* tp_btf: a BTF-typed tracepoint. The kernel hands us the real struct sock

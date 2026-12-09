@@ -50,6 +50,15 @@
       "recon_path_threshold": 3,
       "cooldown_seconds": 300,
       "max_sources": 16384
+    },
+    "udp": {
+      "enabled": true,
+      "port_threshold": 10,
+      "window_seconds": 60,
+      "cooldown_seconds": 300,
+      "slow_port_threshold": 8,
+      "slow_window_seconds": 3600,
+      "max_sources": 16384
     }
   },
   "log_level": "INFO",

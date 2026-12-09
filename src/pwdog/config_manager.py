@@ -69,6 +69,17 @@ FRAGMENT_LIMITS: dict[str, tuple[int, int, int]] = {
     "max_sources": (16384, 64, 1_048_576),
 }
 
+# detection.udp (ADR-0024). Same shape as signature + slow_scan, one section:
+# UDP has one probe type, so fast and slow live in one detector.
+UDP_LIMITS: dict[str, tuple[int, int, int]] = {
+    "port_threshold": (10, 2, 65535),
+    "window_seconds": (60, 1, 86400),
+    "cooldown_seconds": (300, 1, 86400),
+    "slow_port_threshold": (8, 2, 65535),
+    "slow_window_seconds": (3600, 60, 7 * 86400),
+    "max_sources": (16384, 64, 1_048_576),
+}
+
 # detection.app (Phase 4, ADR-0015); port lists are validated separately
 APP_LIMITS: dict[str, tuple[int, int, int]] = {
     "path_sweep_threshold": (40, 5, 100_000),
@@ -130,6 +141,17 @@ class FragmentConfig:
 
 
 @dataclass(frozen=True)
+class UdpConfig:
+    enabled: bool = True
+    port_threshold: int = 10
+    window_seconds: int = 60
+    cooldown_seconds: int = 300
+    slow_port_threshold: int = 8
+    slow_window_seconds: int = 3600
+    max_sources: int = 16384
+
+
+@dataclass(frozen=True)
 class AppConfig:
     enabled: bool = True
     dns_ports: tuple[int, ...] = (53,)
@@ -147,6 +169,7 @@ class DetectionConfig:
     slow_scan: SlowScanConfig = SlowScanConfig()
     fragment: FragmentConfig = FragmentConfig()
     app: AppConfig = AppConfig()
+    udp: UdpConfig = UdpConfig()
 
 
 # logging: name -> (default, minimum, maximum)   (Phase 5, ADR-0016)
@@ -563,6 +586,7 @@ _SECTIONS: dict[str, tuple[type, dict[str, tuple[int, int, int]]]] = {
     "slow_scan": (SlowScanConfig, SLOW_SCAN_LIMITS),
     "fragment": (FragmentConfig, FRAGMENT_LIMITS),
     "app": (AppConfig, APP_LIMITS),
+    "udp": (UdpConfig, UDP_LIMITS),
 }
 
 
@@ -618,6 +642,13 @@ def _parse_section(
             )
         else:
             values[key] = tuple(ports)
+    if (
+        name == "udp"
+        and len(problems) == before
+        and values["slow_window_seconds"] <= values["window_seconds"]
+    ):
+        # The slow ledger exists to see what the fast window can't.
+        problems.append("'detection.udp.slow_window_seconds' must be longer than 'window_seconds'")
     return None if len(problems) != before else values
 
 
