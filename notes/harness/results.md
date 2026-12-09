@@ -176,3 +176,30 @@ as it is.
 
 Tests: 398 passed, 34 skipped; ruff clean. `make bpf` builds the new
 program, but the verifier load was not run (no root).
+
+## Re-run after the fixes (PR 12 merged, 16:00)
+
+Abi merged PR 12 and ran `git pull` and `make install-service` ("done").
+The kernel tests, `test_new_connection_on_a_reused_port_is_reported_again`
+included, were run as root in the cloud container before the merge: all
+passed (full suite, 2026-12-09). `sudo make test-bpf` on pwdog-dev was not
+needed. The live checks below exercise the same code on the lab kernel.
+- **Restart:** the service restarted onto the new code. ActiveEnterTimestamp
+  16:00:34 is after the new loader (16:00:28) and `/opt/pwdog` (16:00:31)
+  were installed. So the install-now-restarts fix works.
+- **New code running:** the `started` event has `existing_connections: 0`,
+  a field this PR added. It also has `capabilities_dropped: true`, uid 997.
+- **CLI:** `pwdog status` answers.
+
+| check | result |
+|---|---|
+| `harness.py run --only spoof,nse` from Kali (merged harness) | **2/2 PASS**: `nse` → `http_scanner_ua` (0.5 s), `spoof` → `http_spoof_header` (0.0 s); stray 0 |
+| Deliberate port reuse, `curl --local-port 45556` ×3, 5 s apart, the third with `X-Real-IP: 127.0.0.1` | **PASS**: all three 200. The third connection on the same 4-tuple raised `http_spoof_header` (`x-real-ip: 127.0.0.1`). Before the fix, the first two connections used up the 4-tuple's 2-segment budget and the third was never reported |
+
+A first attempt on port 45555 sent `X-Forwarded-For` as the third request.
+That one couldn't count either way: the `spoof` scenario had just alerted
+on `x-forwarded-for` from the same source, so the detector's 300 s
+cooldown held it back (correct behaviour). That's why the second attempt
+used a header not seen before.
+
+The service is left active in `alert_only`.
