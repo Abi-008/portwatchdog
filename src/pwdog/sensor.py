@@ -410,11 +410,11 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
             emit(rec | {"wall": round(now, 3)})
             return rec
         if req.cmd == "unblock":
-            rec = gate.unblock(req.args["ip"], who)
+            rec = gate.unblock(req.args["ip"], who, now)
             emit(rec | {"wall": round(now, 3)})
             return rec
         if req.cmd == "unblock_all":
-            recs = gate.unblock_all(who)
+            recs = gate.unblock_all(who, now)
             for rec in recs:
                 emit(rec | {"wall": round(now, 3)})
             return {"unblocked": [r["src"] for r in recs]}

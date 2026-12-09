@@ -263,3 +263,31 @@ def test_default_gateway_and_dns_discovery(tmp_path: Path) -> None:
     assert dns_servers([resolv, tmp_path / "missing"]) == {
         ipaddress.ip_address("127.0.0.53"), ipaddress.ip_address("fe80::1")}  # fmt: skip
     assert default_gateways(tmp_path / "missing") == set()
+
+
+def test_unblock_is_not_undone_by_old_evidence() -> None:
+    """Lab finding (Phase 9 re-run): one late nikto request after `ctl unblock`
+    re-blocked the source 0.7 s later with a doubled TTL and the same
+    connection evidence. Any new alert re-ran the gate on a bound score that
+    was still high from the evidence just unblocked."""
+    lab = Lab(base_ttl=60)
+    lab.attack()
+    lab.gate.unblock(ATTACKER, "uid 1000", now=T0 + 10)
+    # A forgeable alert afterwards (no new connection-bound evidence).
+    prof, _ = lab.profiler.observe(alert("xmas_scan"), T0 + 11)
+    assert prof is not None and lab.gate.consider(prof, T0 + 11) == []
+    assert lab.applied == [(ATTACKER, 60)]
+    # New evidence from the source's own connections blocks again, escalated.
+    lab.attack(now=T0 + 20)
+    assert lab.applied[-1] == (ATTACKER, 120)
+
+
+def test_forged_scans_after_expiry_do_not_reblock_on_served_evidence() -> None:
+    """After a block runs out, forged scans 'from' the source must not re-block
+    it on the connection evidence it was already blocked for."""
+    lab = Lab(base_ttl=60)
+    lab.attack()
+    lab.gate.expired(ATTACKER)
+    prof, _ = lab.profiler.observe(alert("invalid_flags"), T0 + 61)
+    assert prof is not None and lab.gate.consider(prof, T0 + 61) == []
+    assert lab.applied == [(ATTACKER, 60)]

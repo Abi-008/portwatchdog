@@ -41,6 +41,7 @@ command, ADR-0011), so the policy is testable without a kernel.
 from __future__ import annotations
 
 import ipaddress
+import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -153,6 +154,14 @@ class Gate:
         self.active: OrderedDict[str, Block] = OrderedDict()
         self.offences: OrderedDict[str, int] = OrderedDict()
         self.would: dict[str, float] = {}  # alert_only: last would_block per source
+        # Wall time of the last block or unblock per source. An automatic
+        # block needs connection-bound evidence NEWER than this (lab finding):
+        # otherwise any later alert, even a forged port scan, re-checks a
+        # bound score that is still high from old evidence (24 h half-life),
+        # and the source is re-blocked at once with a doubled TTL: an operator's
+        # unblock is undone, and after expiry a forger can re-block the real
+        # host on evidence it already served time for.
+        self.last_action: OrderedDict[str, float] = OrderedDict()
         self.recent_auto: list[float] = []
         self.paused_until = 0.0
         self.counters = {"blocks": 0, "would_block": 0, "refused": 0, "unblocks": 0}
@@ -198,6 +207,8 @@ class Gate:
         ip = prof.ip
         if ip in self.active and self.active[ip].expires > now:
             return []
+        if prof.bound_score_at <= self.last_action.get(ip, float("-inf")):
+            return []  # no new connection-bound evidence since the last block/unblock
         bound = prof.bound_score_at_time(now, self.half_life)
         if bound < self.high_score or prof.identity != "verified":
             return []  # rules 2 and 3: unforgeable evidence AND a proven address
@@ -255,16 +266,23 @@ class Gate:
             record |= self._evidence(prof, now)
         return self._block(addr, ttl, offence, now, who, record)
 
-    def unblock(self, ip: str, who: str) -> dict[str, Any]:
+    def unblock(self, ip: str, who: str, now: float | None = None) -> dict[str, Any]:
         addr = ipaddress.ip_address(ip)
         ip = str(addr)
         block = self.active.pop(ip, None)
         self.remove(addr)  # also clears a block this process doesn't know about
+        self._acted(ip, time.time() if now is None else now)
         self.counters["unblocks"] += 1
         return {"event": "unblock", "src": ip, "by": who, "was_blocked": block is not None}
 
-    def unblock_all(self, who: str) -> list[dict[str, Any]]:
-        return [self.unblock(ip, who) for ip in list(self.active)]
+    def unblock_all(self, who: str, now: float | None = None) -> list[dict[str, Any]]:
+        return [self.unblock(ip, who, now) for ip in list(self.active)]
+
+    def _acted(self, ip: str, now: float) -> None:
+        self.last_action[ip] = now
+        self.last_action.move_to_end(ip)
+        while len(self.last_action) > MAX_OFFENDERS:
+            self.last_action.popitem(last=False)
 
     def expired(self, ip: str) -> None:
         """The loader removed an expired block from the kernel map."""
@@ -293,6 +311,7 @@ class Gate:
         self.active[ip] = Block(ip, ttl, now, now + ttl, who, offence)
         self.offences[ip] = offence
         self.offences.move_to_end(ip)
+        self._acted(ip, now)
         while len(self.offences) > MAX_OFFENDERS:
             self.offences.popitem(last=False)
         self.counters["blocks"] += 1
