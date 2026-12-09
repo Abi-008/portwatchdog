@@ -16,37 +16,49 @@ decides, and never hard-blocks an address it hasn't proven is real.
 
 ## Components
 
+Status: all phases of the roadmap (0-11) are built, lab-verified and
+merged; Phase 12 is this documentation. The README has the same picture
+as Mermaid diagrams, plus the block decision and the privilege timeline.
+
 ```
             pwdog-lab (10.10.10.0/24)
-  attacker ─────────────────────────────▶ NIC (vmxnet3)
+  attacker ─────────────────────────────▶ NIC (vmxnet3, native XDP)
                                             │
   ┌─────────────────────── kernel ──────────▼──────────────────────────┐
-  │ XDP program (bpf/)                                                 │
-  │  1. bounds-checked parse: Ethernet → IPv4/IPv6 → TCP               │
+  │ XDP program (bpf/pwdog.bpf.c)                                      │
+  │  1. bounds-checked parse: Ethernet → IPv4/IPv6 (+ext hdrs) → TCP   │
   │  2. source in blocklist map and not expired? → XDP_DROP            │
-  │  3. classify TCP flags (SYN / NULL / FIN / Xmas / ACK)             │
-  │  4. push compact event → ring buffer map            → XDP_PASS     │
-  │ tracepoint sock:inet_sock_set_state → "handshake completed" events │
+  │  3. report TCP header / fragment / first 2 payload segments        │
+  │     of watched DNS+HTTP flows → ring buffer          → XDP_PASS    │
+  │ tp_btf/inet_sock_set_state → "handshake completed" (verified) and  │
+  │                              "we connected out" (local) events     │
   └──────────┬──────────────────────────────────────▲──────────────────┘
-     events  │ ring buffer                          │ blocklist map (with expiry)
-  ┌──────────▼───────────── userspace (src/pwdog/) ─┴──────────────────┐
-  │ config_manager  → validated, fail-closed config + live reload      │
-  │ flow_table      → per-flow TCP state, per-source evidence, bounded │
-  │ detectors       → signature, slow-scan, (fragmentation, DNS/HTTP)  │
-  │ gate            → verified? allowlisted? mode? → alert / block     │
-  │ logger          → JSONL events (schema v1), audit trail per block  │
-  │ profiler, notifier, CLI (after the Dec 14 cut)                     │
+     events  │ ring buffer                          │ blocklist map (expiry)
+  ┌──────────▼───────────────────── userspace ──────┴──────────────────┐
+  │ pwdog-loader (C): attaches, drops ALL capabilities, JSON lines out,│
+  │                   block/unblock/stats in (fixed 3-command protocol)│
+  │ sensor (Python, zero capabilities after start-up):                 │
+  │   flow_table  → per-flow TCP state, per-source evidence, bounded   │
+  │   detectors   → signature, slow scan, fragment, DNS/HTTP (app)     │
+  │   profiler    → decaying threat score, identity, GeoIP, TTL hint   │
+  │   gate        → connection-bound evidence + verified + protected   │
+  │                 + breaker → block with TTL and evidence            │
+  │   logger      → JSONL files + hash-chained SQLite logs.db          │
+  │   control     → Unix socket, SO_PEERCRED roles, JSON commands      │
+  │ pwdog CLI · notifier (desktop user) · systemd unit (user pwdog)    │
   └────────────────────────────────────────────────────────────────────┘
 ```
 
-Planned module layout (built phase by phase, not all at once):
+Module layout:
 
 | Path | What | Phase |
 |---|---|---|
 | `bpf/` | XDP + tracepoint programs (restricted C, CO-RE) | XDP ingest |
 | `src/pwdog/config_manager.py` | Config load, validation, reload | 1 |
 | `src/pwdog/flow_table.py` | Flow state + per-source evidence | 1 |
-| `src/pwdog/events.py` | Event schema v1 | 1–2 |
+| `src/pwdog/netset.py` | Allowlist address sets (IPv4/IPv6 CIDR) | 1 |
+| `src/pwdog/ingest.py` | Loader process wrapper: typed events from the loader's JSON lines | 1 |
+| `src/pwdog/sensor.py` | Main loop: wires ingest, flow table, detectors, profiler, gate, logger, control | 1–11 |
 | `src/pwdog/signature_scan_detector.py` | Flag-based scan classification | 2 |
 | `src/pwdog/slow_scan_detector.py` | Low-and-slow scans | 3 |
 | `src/pwdog/fragment_detector.py` | Tiny/overlapping fragments, hidden-header rebuild | 3 |
@@ -56,7 +68,7 @@ Planned module layout (built phase by phase, not all at once):
 | `src/pwdog/profiler.py` | Attacker profiles: decaying threat score, reputation, identity, offline GeoIP, passive OS hint | 6 |
 | `src/pwdog/profiles.py` | Read-only profile viewer (`list`, `show`) | 6 |
 | `src/pwdog/control.py` | Control socket server and client: peer-credential roles, validated JSON commands | 8 |
-| `src/pwdog/ctl.py` | CLI for the running sensor (`status`, `top`, `profile`, `reload`) | 8 |
+| `src/pwdog/ctl.py` | Control-socket client (`status`, `top`, `profile`, `reload`, `block`, `unblock`, `blocks`, `resume`) | 8–9 |
 | `src/pwdog/notifier.py` | Desktop pop-ups from `logs.db`, rate-limited, safe text | 7 |
 | `systemd/pwdog-notifier.service.in` | systemd user unit for the notifier (`make install-notifier`) | 7 |
 | `scripts/fetch_geoip.sh` | Download DB-IP Lite GeoIP databases (`make geoip`) | 6 |
@@ -464,4 +476,22 @@ Each row is a deliberate deviation from the original architecture, with the reas
 - **Known limits.** UDP, SCTP, IP-protocol and ICMP discovery are not
   detected (INFO rows). A flow evicted after 600 s of total silence, then
   closed by its peer, looks new.
+
+### Phase 12: documentation (`README.md`, `docs/THREAT-MODEL.md`, `docs/WRITEUP.md`)
+
+- **README:**
+  - what it does, and the results with numbers from the lab runs;
+  - Mermaid diagrams of the data path, the block decision and the
+    privilege timeline;
+  - quick start and plainly stated limits.
+- **Threat model:**
+  - assets and adversaries, with what each can and can't do;
+  - nine attack surfaces with their mitigations and ADRs, including the
+    four flaws testing found;
+  - an evasion table and the residual risks.
+- **Write-up:** resume bullets, a 30-second and a 2-minute pitch, the
+  testing stories, the v1 → v2 summary, numbers to remember and known
+  limits. Deeper interview Q&A lives in the separate study guide.
+- **Checks:** every relative link resolves (checked by script). Commands
+  and numbers were checked against the live service on pwdog-dev.
 
