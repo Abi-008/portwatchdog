@@ -1,194 +1,1108 @@
 {
   "target": "10.10.10.10",
+  "own": "10.10.10.20",
   "scenarios": [
     {
-      "name": "slow",
+      "name": "browse",
+      "suite": "benign",
+      "expect": [],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796810350.0444615,
+      "end": 1796810370.270011,
+      "rc": 0,
+      "what": "a browser session: 60 requests, pages and assets, 20 s"
+    },
+    {
+      "name": "visit35",
+      "suite": "benign",
+      "expect": [],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796810430.2704916,
+      "end": 1796810460.345625,
+      "rc": 0,
+      "what": "35 distinct pages in 30 s (under the sweep threshold)"
+    },
+    {
+      "name": "health",
+      "suite": "benign",
+      "expect": [],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796810520.3459475,
+      "end": 1796810551.2848585,
+      "rc": 0,
+      "what": "300 health-check connections to 8080 in 30 s"
+    },
+    {
+      "name": "ports",
+      "suite": "benign",
+      "expect": [],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796810554.285257,
+      "end": 1796810559.307566,
+      "rc": 0,
+      "what": "a user trying 5 services (22, 80, 443, 8053, 8080)"
+    },
+    {
+      "name": "dns",
+      "suite": "benign",
+      "expect": [],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796810562.3078473,
+      "end": 1796810570.401908,
+      "rc": 0,
+      "what": "40 ordinary DNS lookups (A/AAAA/MX/TXT/PTR) to 8053"
+    },
+    {
+      "name": "retry",
+      "suite": "benign",
+      "expect": [],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796810573.4021037,
+      "end": 1796810578.406445,
+      "rc": 0,
+      "what": "a client retrying a closed port 5 times"
+    },
+    {
+      "name": "syn_T1",
+      "suite": "matrix",
       "expect": [
         "slow_scan"
       ],
-      "start": 1796805559.6036255,
-      "end": 1796805770.4363484,
+      "srcs": [
+        "10.10.10.100"
+      ],
+      "info": false,
+      "start": 1796810581.4078028,
+      "end": 1796810791.8012722,
+      "rc": 0,
+      "what": "-sS -T1 (sneaky, 15 s apart), 12 ports"
+    },
+    {
+      "name": "fin_T1",
+      "suite": "matrix",
+      "expect": [
+        "slow_scan"
+      ],
+      "srcs": [
+        "10.10.10.101"
+      ],
+      "info": false,
+      "start": 1796810581.4087107,
+      "end": 1796810791.80485,
+      "rc": 0,
+      "what": "-sF -T1 (sneaky, 15 s apart), 12 ports"
+    },
+    {
+      "name": "null_T1",
+      "suite": "matrix",
+      "expect": [
+        "slow_scan"
+      ],
+      "srcs": [
+        "10.10.10.102"
+      ],
+      "info": false,
+      "start": 1796810581.4092526,
+      "end": 1796810791.8387723,
+      "rc": 0,
+      "what": "-sN -T1 (sneaky, 15 s apart), 12 ports"
+    },
+    {
+      "name": "xmas_T1",
+      "suite": "matrix",
+      "expect": [
+        "slow_scan"
+      ],
+      "srcs": [
+        "10.10.10.103"
+      ],
+      "info": false,
+      "start": 1796810581.4094236,
+      "end": 1796810791.8107126,
+      "rc": 0,
+      "what": "-sX -T1 (sneaky, 15 s apart), 12 ports"
+    },
+    {
+      "name": "ack_T1",
+      "suite": "matrix",
+      "expect": [
+        "slow_scan"
+      ],
+      "srcs": [
+        "10.10.10.104"
+      ],
+      "info": false,
+      "start": 1796810581.4222891,
+      "end": 1796810791.8203533,
+      "rc": 0,
+      "what": "-sA -T1 (sneaky, 15 s apart), 12 ports"
+    },
+    {
+      "name": "maimon_T1",
+      "suite": "matrix",
+      "expect": [
+        "slow_scan"
+      ],
+      "srcs": [
+        "10.10.10.105"
+      ],
+      "info": false,
+      "start": 1796810581.4225402,
+      "end": 1796810791.8386133,
+      "rc": 0,
+      "what": "-sM -T1 (sneaky, 15 s apart), 12 ports"
+    },
+    {
+      "name": "syn_T2",
+      "suite": "matrix",
+      "expect": [
+        "syn_scan"
+      ],
+      "srcs": [
+        "10.10.10.106"
+      ],
+      "info": false,
+      "start": 1796810794.8391547,
+      "end": 1796810803.4154296,
+      "rc": 0,
+      "what": "-sS -T2, 20 ports"
+    },
+    {
+      "name": "fin_T2",
+      "suite": "matrix",
+      "expect": [
+        "fin_scan"
+      ],
+      "srcs": [
+        "10.10.10.107"
+      ],
+      "info": false,
+      "start": 1796810806.4157271,
+      "end": 1796810814.9838386,
+      "rc": 0,
+      "what": "-sF -T2, 20 ports"
+    },
+    {
+      "name": "null_T2",
+      "suite": "matrix",
+      "expect": [
+        "null_scan"
+      ],
+      "srcs": [
+        "10.10.10.108"
+      ],
+      "info": false,
+      "start": 1796810817.9840055,
+      "end": 1796810826.561526,
+      "rc": 0,
+      "what": "-sN -T2, 20 ports"
+    },
+    {
+      "name": "xmas_T2",
+      "suite": "matrix",
+      "expect": [
+        "xmas_scan"
+      ],
+      "srcs": [
+        "10.10.10.109"
+      ],
+      "info": false,
+      "start": 1796810829.5617557,
+      "end": 1796810838.1322255,
+      "rc": 0,
+      "what": "-sX -T2, 20 ports"
+    },
+    {
+      "name": "ack_T2",
+      "suite": "matrix",
+      "expect": [
+        "ack_scan"
+      ],
+      "srcs": [
+        "10.10.10.110"
+      ],
+      "info": false,
+      "start": 1796810841.132505,
+      "end": 1796810849.6832898,
+      "rc": 0,
+      "what": "-sA -T2, 20 ports"
+    },
+    {
+      "name": "maimon_T2",
+      "suite": "matrix",
+      "expect": [
+        "maimon_scan"
+      ],
+      "srcs": [
+        "10.10.10.111"
+      ],
+      "info": false,
+      "start": 1796810852.6836011,
+      "end": 1796810861.2359977,
+      "rc": 0,
+      "what": "-sM -T2, 20 ports"
+    },
+    {
+      "name": "syn_T3",
+      "suite": "matrix",
+      "expect": [
+        "syn_scan"
+      ],
+      "srcs": [
+        "10.10.10.112"
+      ],
+      "info": false,
+      "start": 1796810864.236185,
+      "end": 1796810864.420168,
+      "rc": 0,
+      "what": "-sS -T3, 20 ports"
+    },
+    {
+      "name": "fin_T3",
+      "suite": "matrix",
+      "expect": [
+        "fin_scan"
+      ],
+      "srcs": [
+        "10.10.10.113"
+      ],
+      "info": false,
+      "start": 1796810867.4205334,
+      "end": 1796810867.6032302,
+      "rc": 0,
+      "what": "-sF -T3, 20 ports"
+    },
+    {
+      "name": "null_T3",
+      "suite": "matrix",
+      "expect": [
+        "null_scan"
+      ],
+      "srcs": [
+        "10.10.10.114"
+      ],
+      "info": false,
+      "start": 1796810870.603622,
+      "end": 1796810870.8093195,
+      "rc": 0,
+      "what": "-sN -T3, 20 ports"
+    },
+    {
+      "name": "xmas_T3",
+      "suite": "matrix",
+      "expect": [
+        "xmas_scan"
+      ],
+      "srcs": [
+        "10.10.10.115"
+      ],
+      "info": false,
+      "start": 1796810873.8094907,
+      "end": 1796810873.9986215,
+      "rc": 0,
+      "what": "-sX -T3, 20 ports"
+    },
+    {
+      "name": "ack_T3",
+      "suite": "matrix",
+      "expect": [
+        "ack_scan"
+      ],
+      "srcs": [
+        "10.10.10.116"
+      ],
+      "info": false,
+      "start": 1796810876.9988694,
+      "end": 1796810877.1800015,
+      "rc": 0,
+      "what": "-sA -T3, 20 ports"
+    },
+    {
+      "name": "maimon_T3",
+      "suite": "matrix",
+      "expect": [
+        "maimon_scan"
+      ],
+      "srcs": [
+        "10.10.10.117"
+      ],
+      "info": false,
+      "start": 1796810880.180294,
+      "end": 1796810880.3723252,
+      "rc": 0,
+      "what": "-sM -T3, 20 ports"
+    },
+    {
+      "name": "syn_T4",
+      "suite": "matrix",
+      "expect": [
+        "syn_scan"
+      ],
+      "srcs": [
+        "10.10.10.118"
+      ],
+      "info": false,
+      "start": 1796810883.3726306,
+      "end": 1796810883.5554364,
+      "rc": 0,
+      "what": "-sS -T4, 20 ports"
+    },
+    {
+      "name": "fin_T4",
+      "suite": "matrix",
+      "expect": [
+        "fin_scan"
+      ],
+      "srcs": [
+        "10.10.10.119"
+      ],
+      "info": false,
+      "start": 1796810886.5556915,
+      "end": 1796810886.7397354,
+      "rc": 0,
+      "what": "-sF -T4, 20 ports"
+    },
+    {
+      "name": "null_T4",
+      "suite": "matrix",
+      "expect": [
+        "null_scan"
+      ],
+      "srcs": [
+        "10.10.10.120"
+      ],
+      "info": false,
+      "start": 1796810889.74003,
+      "end": 1796810889.9291687,
+      "rc": 0,
+      "what": "-sN -T4, 20 ports"
+    },
+    {
+      "name": "xmas_T4",
+      "suite": "matrix",
+      "expect": [
+        "xmas_scan"
+      ],
+      "srcs": [
+        "10.10.10.121"
+      ],
+      "info": false,
+      "start": 1796810892.9296212,
+      "end": 1796810893.1152353,
+      "rc": 0,
+      "what": "-sX -T4, 20 ports"
+    },
+    {
+      "name": "ack_T4",
+      "suite": "matrix",
+      "expect": [
+        "ack_scan"
+      ],
+      "srcs": [
+        "10.10.10.122"
+      ],
+      "info": false,
+      "start": 1796810896.1154988,
+      "end": 1796810896.3242736,
+      "rc": 0,
+      "what": "-sA -T4, 20 ports"
+    },
+    {
+      "name": "maimon_T4",
+      "suite": "matrix",
+      "expect": [
+        "maimon_scan"
+      ],
+      "srcs": [
+        "10.10.10.123"
+      ],
+      "info": false,
+      "start": 1796810899.32456,
+      "end": 1796810899.4949763,
+      "rc": 0,
+      "what": "-sM -T4, 20 ports"
+    },
+    {
+      "name": "syn_T5",
+      "suite": "matrix",
+      "expect": [
+        "syn_scan"
+      ],
+      "srcs": [
+        "10.10.10.124"
+      ],
+      "info": false,
+      "start": 1796810902.4952116,
+      "end": 1796810902.6795733,
+      "rc": 0,
+      "what": "-sS -T5, 20 ports"
+    },
+    {
+      "name": "fin_T5",
+      "suite": "matrix",
+      "expect": [
+        "fin_scan"
+      ],
+      "srcs": [
+        "10.10.10.125"
+      ],
+      "info": false,
+      "start": 1796810905.6798973,
+      "end": 1796810905.8792038,
+      "rc": 0,
+      "what": "-sF -T5, 20 ports"
+    },
+    {
+      "name": "null_T5",
+      "suite": "matrix",
+      "expect": [
+        "null_scan"
+      ],
+      "srcs": [
+        "10.10.10.126"
+      ],
+      "info": false,
+      "start": 1796810908.8793623,
+      "end": 1796810909.0603888,
+      "rc": 0,
+      "what": "-sN -T5, 20 ports"
+    },
+    {
+      "name": "xmas_T5",
+      "suite": "matrix",
+      "expect": [
+        "xmas_scan"
+      ],
+      "srcs": [
+        "10.10.10.127"
+      ],
+      "info": false,
+      "start": 1796810912.0606275,
+      "end": 1796810912.2681046,
+      "rc": 0,
+      "what": "-sX -T5, 20 ports"
+    },
+    {
+      "name": "ack_T5",
+      "suite": "matrix",
+      "expect": [
+        "ack_scan"
+      ],
+      "srcs": [
+        "10.10.10.128"
+      ],
+      "info": false,
+      "start": 1796810915.268417,
+      "end": 1796810915.4700222,
+      "rc": 0,
+      "what": "-sA -T5, 20 ports"
+    },
+    {
+      "name": "maimon_T5",
+      "suite": "matrix",
+      "expect": [
+        "maimon_scan"
+      ],
+      "srcs": [
+        "10.10.10.129"
+      ],
+      "info": false,
+      "start": 1796810918.4703755,
+      "end": 1796810918.652098,
+      "rc": 0,
+      "what": "-sM -T5, 20 ports"
+    },
+    {
+      "name": "delay7",
+      "suite": "evasion",
+      "expect": [
+        "slow_scan"
+      ],
+      "srcs": [
+        "10.10.10.130"
+      ],
+      "info": false,
+      "start": 1796810921.6527436,
+      "end": 1796810998.8694518,
+      "rc": 0,
+      "what": "SYN scan, one probe every 7 s (under the fast detector's rate)"
+    },
+    {
+      "name": "delay5",
+      "suite": "evasion",
+      "expect": [
+        "syn_scan"
+      ],
+      "srcs": [
+        "10.10.10.131"
+      ],
+      "info": false,
+      "start": 1796810921.6531503,
+      "end": 1796810996.8917987,
+      "rc": 0,
+      "what": "SYN scan, one probe every 5 s (just over the rate)"
+    },
+    {
+      "name": "decoys",
+      "suite": "evasion",
+      "expect": [
+        "syn_scan"
+      ],
+      "srcs": [
+        "10.10.10.132",
+        "10.10.10.133",
+        "10.10.10.134",
+        "10.10.10.135"
+      ],
+      "info": false,
+      "start": 1796811001.8698092,
+      "end": 1796811002.0962691,
+      "rc": 0,
+      "what": "SYN scan hidden among 3 decoys: every decoy is reported, none is blockable"
+    },
+    {
+      "name": "mtu16",
+      "suite": "evasion",
+      "expect": [
+        "syn_scan",
+        "tiny_fragment"
+      ],
+      "srcs": [
+        "10.10.10.136"
+      ],
+      "info": false,
+      "start": 1796811005.0965335,
+      "end": 1796811005.271645,
+      "rc": 0,
+      "what": "SYN scan in 16-byte fragments"
+    },
+    {
+      "name": "padded",
+      "suite": "evasion",
+      "expect": [
+        "syn_scan"
+      ],
+      "srcs": [
+        "10.10.10.137"
+      ],
+      "info": false,
+      "start": 1796811008.2719076,
+      "end": 1796811008.4752185,
+      "rc": 0,
+      "what": "SYN scan with 60 bytes of padding (defeats size signatures)"
+    },
+    {
+      "name": "srcport53",
+      "suite": "evasion",
+      "expect": [
+        "syn_scan"
+      ],
+      "srcs": [
+        "10.10.10.138"
+      ],
+      "info": false,
+      "start": 1796811011.475425,
+      "end": 1796811011.652498,
+      "rc": 0,
+      "what": "SYN scan from source port 53 (firewall-rule evasion)"
+    },
+    {
+      "name": "badsum",
+      "suite": "evasion",
+      "expect": [
+        "syn_scan"
+      ],
+      "srcs": [
+        "10.10.10.139"
+      ],
+      "info": false,
+      "start": 1796811014.6528091,
+      "end": 1796811015.0564117,
+      "rc": 0,
+      "what": "SYN scan with bad TCP checksums (stack drops them; XDP still sees them)"
+    },
+    {
+      "name": "under",
+      "suite": "evasion",
+      "expect": [],
+      "srcs": [
+        "10.10.10.140"
+      ],
+      "info": false,
+      "start": 1796811018.0566704,
+      "end": 1796811018.243617,
+      "rc": 0,
+      "what": "SYN scan of 9 ports: one under the threshold, silent by design"
+    },
+    {
+      "name": "udp",
+      "suite": "evasion",
+      "expect": [],
+      "srcs": [
+        "10.10.10.141"
+      ],
+      "info": true,
+      "start": 1796811021.2438037,
+      "end": 1796811021.6521235,
+      "rc": 0,
+      "what": "UDP scan: not covered by v2 (TCP only)"
+    },
+    {
+      "name": "sctp",
+      "suite": "evasion",
+      "expect": [],
+      "srcs": [
+        "10.10.10.142"
+      ],
+      "info": true,
+      "start": 1796811024.652388,
+      "end": 1796811024.9322407,
+      "rc": 0,
+      "what": "SCTP INIT scan: not covered"
+    },
+    {
+      "name": "ipproto",
+      "suite": "evasion",
+      "expect": [],
+      "srcs": [
+        "10.10.10.143"
+      ],
+      "info": true,
+      "start": 1796811027.9324474,
+      "end": 1796811028.2134628,
+      "rc": 0,
+      "what": "IP protocol scan: not covered"
+    },
+    {
+      "name": "hp_syn",
+      "suite": "hping",
+      "expect": [
+        "syn_scan"
+      ],
+      "srcs": [
+        "10.10.10.144"
+      ],
+      "info": false,
+      "start": 1796811031.213822,
+      "end": 1796811032.6728463,
+      "rc": 1,
+      "what": "20 SYNs to consecutive ports"
+    },
+    {
+      "name": "hp_fin",
+      "suite": "hping",
+      "expect": [
+        "fin_scan"
+      ],
+      "srcs": [
+        "10.10.10.145"
+      ],
+      "info": false,
+      "start": 1796811035.6730556,
+      "end": 1796811037.1230493,
+      "rc": 1,
+      "what": "20 FINs"
+    },
+    {
+      "name": "hp_null",
+      "suite": "hping",
+      "expect": [
+        "null_scan"
+      ],
+      "srcs": [
+        "10.10.10.146"
+      ],
+      "info": false,
+      "start": 1796811040.12339,
+      "end": 1796811041.5552983,
+      "rc": 1,
+      "what": "20 flagless segments"
+    },
+    {
+      "name": "hp_xmas",
+      "suite": "hping",
+      "expect": [
+        "xmas_scan"
+      ],
+      "srcs": [
+        "10.10.10.147"
+      ],
+      "info": false,
+      "start": 1796811044.5558474,
+      "end": 1796811045.9871664,
+      "rc": 1,
+      "what": "20 FIN+PSH+URG"
+    },
+    {
+      "name": "hp_ecn",
+      "suite": "hping",
+      "expect": [
+        "syn_scan"
+      ],
+      "srcs": [
+        "10.10.10.148"
+      ],
+      "info": false,
+      "start": 1796811048.9873812,
+      "end": 1796811050.418981,
+      "rc": 1,
+      "what": "20 ECN-setup SYNs (SYN+ECE+CWR): a SYN scan, not invalid flags"
+    },
+    {
+      "name": "hp_synfin",
+      "suite": "hping",
+      "expect": [
+        "invalid_flags"
+      ],
+      "srcs": [
+        "10.10.10.149"
+      ],
+      "info": false,
+      "start": 1796811053.4191668,
+      "end": 1796811054.4710498,
+      "rc": 1,
+      "what": "one SYN+FIN"
+    },
+    {
+      "name": "hp_repeat",
+      "suite": "hping",
+      "expect": [],
+      "srcs": [
+        "10.10.10.150"
+      ],
+      "info": false,
+      "start": 1796811057.4714186,
+      "end": 1796811059.3270683,
+      "rc": 1,
+      "what": "5 SYNs to one port (a retrying client): silent"
+    },
+    {
+      "name": "hp_icmp",
+      "suite": "hping",
+      "expect": [],
+      "srcs": [
+        "10.10.10.151"
+      ],
+      "info": true,
+      "start": 1796811062.32734,
+      "end": 1796811067.37904,
+      "rc": 1,
+      "what": "ICMP echo: host discovery, not covered"
+    },
+    {
+      "name": "hp_udp",
+      "suite": "hping",
+      "expect": [],
+      "srcs": [
+        "10.10.10.152"
+      ],
+      "info": true,
+      "start": 1796811070.3792932,
+      "end": 1796811071.8231666,
+      "rc": 1,
+      "what": "20 UDP datagrams to consecutive ports: not covered"
+    },
+    {
+      "name": "slow",
+      "suite": "core",
+      "expect": [
+        "slow_scan"
+      ],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796811074.823349,
+      "end": 1796811285.61245,
       "rc": 0,
       "what": "sneaky-timed SYN scan (-T1): 12 ports, one every 15 s, about 3 minutes"
     },
     {
       "name": "frag",
+      "suite": "core",
       "expect": [
         "syn_scan",
         "tiny_fragment"
       ],
-      "start": 1796805773.4366019,
-      "end": 1796805774.2463586,
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796811288.6126893,
+      "end": 1796811289.3288224,
       "rc": 0,
       "what": "SYN scan hidden in 8-byte fragments (-f), 100 ports"
     },
     {
       "name": "overlap",
+      "suite": "core",
       "expect": [
         "fragment_overlap"
       ],
-      "start": 1796805777.2465265,
-      "end": 1796805777.9334292,
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796811292.3290222,
+      "end": 1796811293.004232,
       "rc": 0,
       "what": "3 datagrams whose fragments overlap (RFC 3128 evasion)"
     },
     {
       "name": "syn",
+      "suite": "core",
       "expect": [
         "syn_scan"
       ],
-      "start": 1796805780.9336338,
-      "end": 1796805781.6128604,
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796811296.0043979,
+      "end": 1796811296.6936538,
       "rc": 0,
       "what": "half-open SYN scan, 100 ports"
     },
     {
       "name": "fin",
+      "suite": "core",
       "expect": [
         "fin_scan"
       ],
-      "start": 1796805784.6130836,
-      "end": 1796805785.3261738,
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796811299.6939003,
+      "end": 1796811300.3893259,
       "rc": 0,
       "what": "FIN scan, 100 ports"
     },
     {
       "name": "null",
+      "suite": "core",
       "expect": [
         "null_scan"
       ],
-      "start": 1796805788.3264866,
-      "end": 1796805789.0087574,
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796811303.3895693,
+      "end": 1796811304.0959172,
       "rc": 0,
       "what": "NULL scan (no flags), 100 ports"
     },
     {
       "name": "xmas",
+      "suite": "core",
       "expect": [
         "xmas_scan"
       ],
-      "start": 1796805792.0089781,
-      "end": 1796805792.7083883,
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796811307.0961149,
+      "end": 1796811307.7782037,
       "rc": 0,
       "what": "Xmas scan (FIN+PSH+URG), 100 ports"
     },
     {
       "name": "ack",
+      "suite": "core",
       "expect": [
         "ack_scan"
       ],
-      "start": 1796805795.7086163,
-      "end": 1796805796.404802,
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796811310.7785072,
+      "end": 1796811311.4780707,
       "rc": 0,
       "what": "ACK scan (firewall mapping), 100 ports"
     },
     {
       "name": "maimon",
+      "suite": "core",
       "expect": [
         "maimon_scan"
       ],
-      "start": 1796805799.4050534,
-      "end": 1796805800.1280205,
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796811314.4784505,
+      "end": 1796811315.1614017,
       "rc": 0,
       "what": "Maimon scan (FIN+ACK), 100 ports"
     },
     {
       "name": "connect",
+      "suite": "core",
       "expect": [
         "syn_scan"
       ],
-      "start": 1796805803.128333,
-      "end": 1796805803.8344371,
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796811318.1617181,
+      "end": 1796811318.8179553,
       "rc": 0,
       "what": "full-connect scan, 300 ports (re-alerts: doubled since the SYN scan)"
     },
     {
       "name": "invalid",
+      "suite": "core",
       "expect": [
         "invalid_flags"
       ],
-      "start": 1796805806.8346846,
-      "end": 1796805806.8997667,
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796811321.8181908,
+      "end": 1796811321.8670504,
       "rc": 0,
       "what": "one SYN+FIN packet: a flag combination no TCP stack sends"
     },
     {
       "name": "dns_axfr",
+      "suite": "core",
       "expect": [
         "dns_zone_transfer"
       ],
-      "start": 1796805809.8999403,
-      "end": 1796805809.9932594,
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796811324.8673234,
+      "end": 1796811324.9513984,
       "rc": 0,
       "what": "DNS zone transfer attempt (AXFR)"
     },
     {
       "name": "dns_any",
+      "suite": "core",
       "expect": [
         "dns_any_query"
       ],
-      "start": 1796805812.9934227,
-      "end": 1796805813.0321782,
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796811327.9517481,
+      "end": 1796811327.987628,
       "rc": 0,
       "what": "DNS ANY query"
     },
     {
       "name": "dns_version",
+      "suite": "core",
       "expect": [
         "dns_version_probe"
       ],
-      "start": 1796805816.0323408,
-      "end": 1796805816.0468504,
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796811330.987928,
+      "end": 1796811331.0017884,
       "rc": 0,
       "what": "DNS server fingerprint (CHAOS TXT version.bind)"
     },
     {
       "name": "dirb",
+      "suite": "core",
       "expect": [
         "http_path_sweep",
         "http_recon_path"
       ],
-      "start": 1796805819.0471911,
-      "end": 1796805821.3157845,
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796811334.0019934,
+      "end": 1796811336.2419596,
       "rc": 0,
       "what": "dirb: 959-word directory brute force, browser-like User-Agent"
     },
     {
       "name": "nikto",
+      "suite": "core",
       "expect": [
         "http_path_sweep",
         "http_recon_path"
       ],
-      "start": 1796805824.3160055,
-      "end": 1796805849.3568392,
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796811339.2422025,
+      "end": 1796811364.4572005,
       "rc": 0,
       "what": "web vulnerability scanner (Nikto), 30 seconds"
     },
     {
       "name": "nse",
+      "suite": "core",
       "expect": [
         "http_scanner_ua"
       ],
-      "start": 1796805852.3570085,
-      "end": 1796805852.9599109,
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796811367.4574375,
+      "end": 1796811368.0535815,
       "rc": 0,
       "what": "Nmap NSE http-title: one request whose User-Agent names Nmap"
     },
     {
       "name": "spoof",
+      "suite": "core",
       "expect": [
         "http_spoof_header"
       ],
-      "start": 1796805855.9601183,
-      "end": 1796805855.9746041,
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796811371.0539348,
+      "end": 1796811371.0569296,
       "rc": 0,
       "what": "one request claiming X-Forwarded-For: 127.0.0.1"
     },
     {
       "name": "benign",
+      "suite": "core",
       "expect": [],
-      "start": 1796805858.9748342,
-      "end": 1796805861.0190656,
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796811374.0571141,
+      "end": 1796811376.0982692,
       "rc": 0,
       "what": "20 normal connections to port 8080: must NOT alert"
     }
