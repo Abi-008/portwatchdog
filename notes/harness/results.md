@@ -109,21 +109,21 @@ The gate now blocks on a **connection score**. It counts only app-layer
 alerts (DNS/HTTP recon) whose payloads arrived on kernel-verified TCP flows.
 Port scans still alert but never auto-block (ADR-0020 amendment).
 
-I fast-forwarded to d3ab524 and ran \`make install\`, \`make test\` (368
-passed, 28 skipped) and \`make lint\` (clean). \`make test-bpf\` needs sudo,
+I fast-forwarded to d3ab524 and ran `make install`, `make test` (368
+passed, 28 skipped) and `make lint` (clean). `make test-bpf` needs sudo,
 so I didn't run it (the loader and BPF are unchanged). The lab ran with
-\`"mode": "enforce"\`, \`base_ttl\` 60, a fresh \`logs/\`, and \`http.server 8080\`.
+`"mode": "enforce"`, `base_ttl` 60, a fresh `logs/`, and `http.server 8080`.
 
 | check | result |
 |---|---|
-| (a) forged evidence + one real curl | Kali sent \`hping3 -S -F\` + \`nmap -sX\`, then 6 handshake-less \`hping3 -A -P\` segments to 8080 carrying \`GET /.git/config\`, \`User-Agent: Nikto\` and \`X-Forwarded-For: 127.0.0.1\` (raised \`http_scanner_ua\` and \`http_spoof_header\`). Threat score 100, unverified. Then \`curl :8080\` (200), which verified the address. **No block**: \`ctl blocks\` empty; profile \`connection_score\` 0.0, \`bound_counts\` {}. PASS |
-| (b) nikto over real connections | \`nikto -h http://10.10.10.10:8080\`: blocked about 2 s after start. \`block\` rule \`verified_high_risk\`, ttl 60, offence 1, threat_score 100, **connection_score 100**, \`connection_evidence\` {http_path_sweep 2, http_recon_path 1}. During the block Kali's curl timed out (000) and its ping got 0 of 3; \`block_drops\` 53. \`ctl unblock 10.10.10.20\` gave curl 200, and Kali stayed unblocked. PASS (after the fix below) |
-| (c) port scans in enforce | \`nmap -sS -p1-1000\` + \`nmap -sX -p1-1000\` from Kali, which is verified with connection_score still 99.9: 7 syn_scan + 7 xmas_scan alerts, **no block**, curl 200. PASS |
-| (d) alert_only harness | Committed config, \`make run-log\`, full Kali harness: **19/19** (table at the top is this run). Exactly one \`would_block\` for 10.10.10.20: ttl 600, threat_score 100, connection_score 100, connection_evidence {dns_zone_transfer 1, dns_any_query 1, http_path_sweep 1}, 41 alerts. 0 blocks. PASS |
+| (a) forged evidence + one real curl | Kali sent `hping3 -S -F` + `nmap -sX`, then 6 handshake-less `hping3 -A -P` segments to 8080 carrying `GET /.git/config`, `User-Agent: Nikto` and `X-Forwarded-For: 127.0.0.1` (raised `http_scanner_ua` and `http_spoof_header`). Threat score 100, unverified. Then `curl :8080` (200), which verified the address. **No block**: `ctl blocks` empty; profile `connection_score` 0.0, `bound_counts` {}. PASS |
+| (b) nikto over real connections | `nikto -h http://10.10.10.10:8080`: blocked about 2 s after start. `block` rule `verified_high_risk`, ttl 60, offence 1, threat_score 100, **connection_score 100**, `connection_evidence` {http_path_sweep 2, http_recon_path 1}. During the block Kali's curl timed out (000) and its ping got 0 of 3; `block_drops` 53. `ctl unblock 10.10.10.20` gave curl 200, and Kali stayed unblocked. PASS (after the fix below) |
+| (c) port scans in enforce | `nmap -sS -p1-1000` + `nmap -sX -p1-1000` from Kali, which is verified with connection_score still 99.9: 7 syn_scan + 7 xmas_scan alerts, **no block**, curl 200. PASS |
+| (d) alert_only harness | Committed config, `make run-log`, full Kali harness: **19/19** (table at the top is this run). Exactly one `would_block` for 10.10.10.20: ttl 600, threat_score 100, connection_score 100, connection_evidence {dns_zone_transfer 1, dns_any_query 1, http_path_sweep 1}, 41 alerts. 0 blocks. PASS |
 
 ### Lab finding fixed (06de92d): an unblock was undone at once by old evidence
 
-On d3ab524, 0.7 s after \`ctl unblock 10.10.10.20\`, a late request from the
+On d3ab524, 0.7 s after `ctl unblock 10.10.10.20`, a late request from the
 still-running nikto raised an alert. The gate re-checked the profile and
 re-blocked the source with a **doubled TTL (offence 2, 120 s) and the same
 connection evidence** as the first block. The gate re-runs on every alert,
@@ -137,8 +137,8 @@ a 24 h half-life. That meant:
 
 Fix: an automatic block needs connection-bound evidence **newer than the
 source's last block or unblock**. Tests:
-\`test_unblock_is_not_undone_by_old_evidence\` and
-\`test_forged_scans_after_expiry_do_not_reblock_on_served_evidence\`.
+`test_unblock_is_not_undone_by_old_evidence` and
+`test_forged_scans_after_expiry_do_not_reblock_on_served_evidence`.
 Check (c) above is the lab proof: 14 scan alerts against a verified source
 whose connection score was still 99.9, and no block. Tests after the fix:
 370 passed, 28 skipped; lint clean.
@@ -147,7 +147,7 @@ whose connection score was still 99.9, and no block. Tests after the fix:
 
 - Manual blocks still count as offences, so they escalate the next
   automatic TTL.
-- \`block\` records emitted from the bound-evidence and handshake paths have
-  no \`wall\` on the sensor's stdout. \`logs.db\` and \`blocked_ips.log\` add one.
-- \`loader_stats\` in \`status\` is empty until the loader's first periodic
-  stats line, so \`block_drops\` reads as missing for the first seconds.
+- `block` records emitted from the bound-evidence and handshake paths have
+  no `wall` on the sensor's stdout. `logs.db` and `blocked_ips.log` add one.
+- `loader_stats` in `status` is empty until the loader's first periodic
+  stats line, so `block_drops` reads as missing for the first seconds.
