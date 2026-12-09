@@ -23,7 +23,7 @@ LOADER_CFLAGS := -O2 -g -Wall -Wextra -Werror -D_FORTIFY_SOURCE=2 -fstack-protec
                  -fPIE -pie -Wl,-z,relro,-z,now
 
 .DEFAULT_GOAL := help
-.PHONY: help venv install test lint verify env-report bpf install-loader run run-log score logs profiles status geoip notify install-notifier uninstall-notifier install-service uninstall-service test-bpf clean
+.PHONY: help venv install test lint verify env-report bpf install-loader run run-log score logs profiles status geoip notify install-notifier uninstall-notifier install-service uninstall-service score-service test-bpf clean
 
 help:  ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-11s %s\n", $$1, $$2}'
@@ -118,6 +118,14 @@ logs:  ## Log summary: counts by type, hash-chain check, newest 10 events (logs/
 score:  ## Score the harness run (notes/harness/run.json) against the sensor log
 	$(VPY) scripts/harness.py score notes/harness/run.json notes/harness/sensor.jsonl \
 	  | tee notes/harness/results.md
+
+# The installed service logs to the journal: take its JSON lines from the
+# start of the run (the manifest's first scenario, minus a minute).
+score-service:  ## Score a harness run against the pwdog service's journal (+ local.json if present)
+	journalctl -u pwdog -o cat --since "@$$($(VPY) -c 'import json;print(int(min(s["start"] for s in json.load(open("notes/harness/run.json"))["scenarios"]))-60)')" \
+	  | grep '^{' > notes/harness/sensor.jsonl
+	$(VPY) scripts/harness.py score notes/harness/run.json $(wildcard notes/harness/local.json) \
+	  notes/harness/sensor.jsonl | tee notes/harness/results.md
 
 install-service: bpf  ## (sudo) Run the sensor as a hardened systemd service, user pwdog, at boot
 	$(VPY) -m pip wheel --quiet --wheel-dir build/wheels .

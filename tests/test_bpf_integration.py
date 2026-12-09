@@ -788,3 +788,48 @@ def test_without_ambient_caps_no_new_privs_keeps_the_loader_powerless(
 
 def threading_count(pid: int) -> int:
     return len(list(Path(f"/proc/{pid}/task").iterdir()))
+
+
+# ------------------------------------------------- Phase 11: false positives
+
+PEER_SERVER = ("import socket,time;s=socket.socket();s.setsockopt(socket.SOL_SOCKET,"
+               "socket.SO_REUSEADDR,1);s.bind(('0.0.0.0',9443));s.listen(16);"
+               "c=[s.accept()[0] for _ in range(12)];time.sleep(4);[x.close() for x in c];"
+               "time.sleep(2)")  # fmt: skip
+HOLDING_CLIENT = (f"import socket,time;c=[socket.create_connection(('{ATTACKER_IP}',9443))"
+                  " for _ in range(12)];time.sleep(12)")  # fmt: skip
+
+
+def test_connections_open_before_start_are_not_scans(lab: dict[str, str], tmp_path: Path) -> None:
+    """ADR-0022, the restart case: the sensor host holds 12 connections to a
+    peer, the sensor (re)starts, then the peer closes them all. Each FIN+ACK
+    is the first packet the new sensor sees on that flow, on 12 distinct
+    local ports: a Maimon scan, unless the sensor knew they existed."""
+    server = subprocess.Popen(["ip", "netns", "exec", NS_A, sys.executable, "-c", PEER_SERVER])
+    time.sleep(0.3)
+    client = subprocess.Popen(["ip", "netns", "exec", NS_S, sys.executable, "-c",
+                               HOLDING_CLIENT])  # fmt: skip
+    time.sleep(0.5)
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"version": 1, "interface": "vs0",
+                               "logging": {"dir": str(tmp_path / "logs")},
+                               "control": {"enabled": False}}))  # fmt: skip
+    cfg.chmod(0o644)
+    sensor = subprocess.Popen(
+        ["ip", "netns", "exec", NS_S, sys.executable, "-m", "pwdog.sensor", "--config",
+         str(cfg), "--loader", str(LOADER), "--alerts-only"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )  # fmt: skip
+    try:
+        server.wait(timeout=20)  # it closed all 12 while the sensor watched
+        time.sleep(1.0)
+    finally:
+        sensor.terminate()
+        out, err = sensor.communicate(timeout=10)
+        client.kill()
+        client.wait()
+    records = [json.loads(x) for x in out.splitlines() if x.startswith("{")]
+    (started,) = [r for r in records if r.get("event") == "started"]
+    assert started["existing_connections"] >= 12, out + err
+    alerts = [r for r in records if r.get("event") == "alert"]
+    assert alerts == [], alerts

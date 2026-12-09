@@ -123,7 +123,8 @@ Two rules that keep the lab safe: **aim scans only at 10.10.10.10**, and
 | `pwdog status` · `pwdog logs stats` · `pwdog blocks` | The one command once the service is installed (`pwdog help`) |
 | `sudo systemctl restart pwdog` · `journalctl -u pwdog -f` | Restart the service · follow its output |
 | `make notify` · `make install-notifier` | Desktop pop-ups in this terminal · start them with every login |
-| `sudo python3 scripts/harness.py run --target 10.10.10.10` | (Kali) Run the scan scenarios |
+| `sudo python3 scripts/harness.py run --target 10.10.10.10` | (Kali) Run the scan scenarios (`--suite all` for the Phase 11 matrix) |
+| `make score-service` | Score a harness run against the service's journal |
 | `getcap /usr/local/libexec/pwdog/pwdog-loader` | Show the loader's capabilities |
 
 Memory hooks: where am I (`pwd`), what's here (`ls`), go there (`cd`) · look, pack, seal, ship (`status`, `add`, `commit`, `push`).
@@ -578,6 +579,45 @@ loader C code, you run one line yourself: `make install-loader test-bpf`.
 | A scenario shows `none` | Was `make run-log` running during the run? Check `notes/harness/sensor.jsonl` has `alert` lines |
 | Everything shifted by one scenario | VM clocks differ by more than 2 s: `timedatectl` on both; VMware Tools keeps them in sync |
 
+### Test matrix (Phase 11)
+
+**Why.** The 19 scenarios prove each rule fires. The matrix measures more:
+- which scan types and speeds are caught, and how fast;
+- what evasion tricks change;
+- what isn't covered;
+- whether normal traffic ever alerts.
+
+Every scanning cell uses its own spare lab address (10.10.10.100-199), so
+one cell can't hide or trigger another.
+
+**Steps.** Have the service running (or `make run-log`), plus the two lab
+servers on pwdog-dev (`python3 -m http.server 8080` and
+`scripts/dns_listener.py`). Then, on Kali:
+
+    sudo python3 scripts/harness.py run --target 10.10.10.10 --suite all
+
+That takes about 25 minutes: the slow T1 cells and the 7-second-delay
+scan dominate. On pwdog-dev, for its own internet traffic:
+
+    python3 scripts/harness.py local
+
+Then, with the service running:
+
+    make score-service
+
+or `make score` after `make run-log`.
+
+**You should see** a table with one row per scenario (PASS, FAIL or INFO),
+then the detection rate, the false-positive count, the time to first
+alert, and `stray alerts: 0`. INFO rows are scans v2 doesn't detect (UDP,
+SCTP, ICMP): they are listed, not hidden.
+
+| You see | Fix |
+|---|---|
+| `refusing: pool ... must be a range inside the lab network` | Give `--pool 10.10.10.A-10.10.10.B` with unused lab addresses |
+| Matrix cells all `none`, nmap says `failed to determine route` | The alias step failed: run the harness with sudo |
+| Matrix cells `none` on a second run | The sensor still remembers those addresses (cooldowns): use another `--pool` range or restart the service |
+
 ## Troubleshooting
 
 | You see | Means | Fix |
@@ -808,7 +848,7 @@ Each lands here as its own section when its phase starts.
 | Talk to the running sensor | Added 2026-12-09 | `make status`, `pwdog.ctl top/profile/reload`, SIGHUP |
 | Desktop notifications | Added 2026-12-09 | `make notify`, `make install-notifier` |
 | Attacker profiles and GeoIP | Added 2026-12-09 | `make geoip`, `make profiles`, `pwdog.profiles show` |
-| Scan harness | Added 2026-12-08, Phase 3/4 scenarios 2026-12-09 | Nineteen scenarios from Kali, DNS listener, `make run-log`, `make score`, hands-off runs over SSH |
+| Scan harness | Added 2026-12-08, Phase 3/4 scenarios and Phase 11 matrix 2026-12-09 | Nineteen scenarios from Kali, DNS listener, `make run-log`, `make score`, hands-off runs over SSH |
 | Build and run the sensor | Added 2026-12-08 | `make bpf`, `make install-loader` (capabilities instead of root), `make run`, `make test-bpf` |
 | Test harness | Phase 2 | Running scans from Kali and reading results |
 | VPS sensor | End of Phase 1 | Small cloud server, SSH lockdown, capture-only sensor |
