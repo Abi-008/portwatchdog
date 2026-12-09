@@ -389,14 +389,20 @@ def test_status_text_shows_enforcement() -> None:
 
 @pytest.mark.parametrize("alerts_only", [False, True])
 def test_alerts_only_keeps_per_connection_records_off_stdout(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], alerts_only: bool
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    alerts_only: bool,
 ) -> None:
     """Lab finding (Phase 10): the service runs --alerts-only and its stdout is
     the journal, yet every inbound TCP connection printed a `verified` line
     (9981 of 10041 journal lines in one harness run). A connection flood would
     hit journald's rate limit and drop the alert lines with it."""
-    from pwdog import sensor
+    from pwdog import privdrop, sensor
 
+    # In-process run: as root, the sensor would drop the capabilities of the
+    # whole pytest process (ADR-0021) and later tests would run powerless.
+    monkeypatch.setattr(privdrop, "holds_any", lambda sets=None: False)
     fake_loader = tmp_path / "pwdog-loader"
     fake_loader.write_text(
         "#!/bin/sh\n"
