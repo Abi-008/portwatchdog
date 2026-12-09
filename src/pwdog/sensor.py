@@ -107,6 +107,12 @@ def emit(record: dict[str, object]) -> None:
         _event_log.write(record)
 
 
+def log_only(record: dict[str, object]) -> None:
+    """Persist through the logger without printing (high-volume records)."""
+    if _event_log is not None:
+        _event_log.write(record)
+
+
 def save_profiles(profiler: Profiler) -> None:
     """Persist profiles; a full disk loses profile updates, never detection."""
     try:
@@ -516,16 +522,24 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
                     if newly is not None:  # a high-risk source just proved its address
                         for decision in gate.consider(newly, time.time()):
                             emit(decision)
-                    emit(
-                        {
-                            "event": "verified",
-                            "ts": round(ev.ts, 6),
-                            "src": str(ev.src),
-                            "sport": ev.sport,
-                            "dst": str(ev.dst),
-                            "dport": ev.dport,
-                        }
-                    )
+                    verified = {
+                        "event": "verified",
+                        "ts": round(ev.ts, 6),
+                        "src": str(ev.src),
+                        "sport": ev.sport,
+                        "dst": str(ev.dst),
+                        "dport": ev.dport,
+                    }
+                    # One per inbound connection: per-connection traffic, like
+                    # packets. With --alerts-only (the service) keep it off
+                    # stdout = the journal, where a connection flood would hit
+                    # journald's rate limit and drop the alert lines with it
+                    # (Phase 10 lab finding). The logger still files it under
+                    # `network` (kept only with logging.raw_events).
+                    if packets:
+                        emit(verified)
+                    else:
+                        log_only(verified)
                 elif isinstance(ev, LocalEvent):
                     if ev.local not in local:
                         continue
