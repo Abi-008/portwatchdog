@@ -387,6 +387,23 @@ def test_status_text_shows_enforcement() -> None:
     assert "enforcement" not in ctl._status(_status_reply())  # older sensor: no line
 
 
+def test_status_text_says_how_old_the_kernel_counters_are() -> None:
+    """Lab finding (ADR-0023 run): status showed the answer to the previous
+    stats request ("packets 5" beside 51218 seen). Counters are now polled,
+    and status says their age."""
+    text = ctl._status(_status_reply(loader_stats={"packets": 9}, loader_stats_age=2.4))
+    assert "kernel counters (2s ago): packets 9" in text
+    assert "kernel counters: packets 9" in ctl._status(_status_reply(loader_stats={"packets": 9}))
+
+
+def test_status_text_shows_the_network_sandbox() -> None:
+    """ADR-0023: the operator can see from `pwdog status` that the running
+    service cannot open IP sockets."""
+    assert "IP sockets refused" in ctl._status(_status_reply(ip_sockets_refused=True))
+    assert "network sandbox: off" in ctl._status(_status_reply(ip_sockets_refused=False))
+    assert "network sandbox" not in ctl._status(_status_reply())  # older sensor
+
+
 @pytest.mark.parametrize("alerts_only", [False, True])
 def test_alerts_only_keeps_per_connection_records_off_stdout(
     tmp_path: Path,

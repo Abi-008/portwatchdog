@@ -77,7 +77,8 @@ Module layout:
 | `src/pwdog/privdrop.py` | Sensor drops its own capabilities after the loader attaches (service mode) | 10 |
 | `src/pwdog/sockets.py` | Connections open at start-up, from /proc/net/tcp{,6} (never probes) | 11 |
 | `src/pwdog/cli.py` | `pwdog`: one command for control, logs, profiles, notifier, sensor | 10 |
-| `systemd/pwdog.service` | Hardened system unit, user `pwdog`, ambient caps, `make install-service` | 10 |
+| `systemd/pwdog.service` | Hardened system unit, user `pwdog`, ambient caps, no network (ADR-0023), `make install-service` | 10 |
+| `src/pwdog/ifaddr.py` | Interface addresses over rtnetlink; probe that reports whether IP sockets are refused | ADR-0023 |
 | `scripts/service_config.py` | Makes `/etc/portwatchdog/config.json` from the lab config (paths only) | 10 |
 | `scripts/verify_env.sh` | Environment check behind `make verify` | 0 |
 | `scripts/harness.py` | Scan test harness and Phase 11 matrix (suites, per-cell sources, latency, FP scoring) | 2–11 |
@@ -116,6 +117,7 @@ Each row is a deliberate deviation from the original architecture, with the reas
 | `portwall.c` blocks any detected IP forever via a Netfilter hook | `gate.py` blocks only verified, high-risk, unprotected sources, via the XDP blocklist, with escalating TTLs | Spoofed scans can't trigger blocks; every block expires; no kernel module | ADR-0020 |
 | No way to see why an IP was blocked, or to undo it except by hand | Evidence on every block; `ctl blocks/unblock/unblock_all`; stopping the sensor lifts all | Explainable and reversible enforcement | ADR-0020 |
 | `portwatchdog.service` runs the engine as root | Unit runs as user `pwdog` with 3 ambient caps, NoNewPrivileges and a strict sandbox; loader and sensor both drop to zero capabilities after attach | A compromise of the running service gets no capability and no way to gain one | ADR-0021 |
+| Engine as root with full network access; attacker IPs sent to ipinfo.io | Service may create no IP socket and its cgroup drops every IP packet; addresses read over rtnetlink; `pwdog status` shows the sandbox | The process that parses attacker bytes can't reach the network even if compromised; "no egress" is enforced by the kernel, not just the code | ADR-0023 |
 | Tested by hand with Nmap timing variants and hping3; "some false positives" | Scored matrix: 6 scan types x T1-T5, evasion tricks, hping3, benign traffic and gaps as INFO, one source address per cell, latency per scan | Every claim about coverage and false positives is a reproducible table | ADR-0022 |
 | Restart forgets every open connection | Connections open at start-up seeded from `/proc/net/tcp` | A restart no longer turns busy peers into ACK/Maimon "scanners" | ADR-0022 |
 | `portwatchdog` CLI is an exec manager running `portwall` commands | `pwdog` CLI with no privilege: socket requests and read-only files; access through the `pwdog` group | No privileged CLI, nothing to inject into | ADR-0021 |
@@ -200,7 +202,11 @@ Each row is a deliberate deviation from the original architecture, with the reas
   `tests/test_bpf_integration.py`, 9 kernel tests in private network
   namespaces (`make test-bpf`).
 - **Logging.** Loader `stats` counters: packets, tcp_events, ringbuf_full,
-  block_drops, malformed, fragments, non_tcp, verified.
+  block_drops, malformed, fragments, non_tcp, verified. The sensor polls
+  them every 5 s; `pwdog status` shows them with their age, and every 10
+  minutes (and at exit) they go to the journal and the log as
+  `loader_stats`. (Until the ADR-0023 lab run, `status` asked for them and
+  showed the answer to the *previous* request, so they could be hours old.)
 
 ### Phase 2: signature detection (`src/pwdog/signature_scan_detector.py`, `scripts/harness.py`)
 
@@ -443,6 +449,17 @@ Each row is a deliberate deviation from the original architecture, with the reas
 - **Logging.** The `started` event records `capabilities_dropped` and `uid`.
 - **Known limits.** Install needs sudo once. Group membership needs a
   re-login. The service and `make run` can't run at the same time.
+- **Network lockdown (ADR-0023, after Phase 12).** The unit allows only
+  AF_UNIX and AF_NETLINK sockets and sets `IPAddressDeny=any`, so the
+  service can neither create an IP socket nor send an IP packet.
+  `src/pwdog/ifaddr.py` reads interface addresses over rtnetlink instead
+  of an AF_INET ioctl. The sensor probes its own sandbox after the
+  capability drop and reports `ip_sockets_refused` in `started` and
+  `pwdog status`. `PrivateNetwork` is rejected: the empty namespace has no
+  NIC to attach XDP to. Tests: `tests/test_ifaddr.py`, unit settings in
+  `tests/test_cli.py`, and a kernel test running the sensor under a
+  seccomp filter (`tests/no_inet.py`) like the unit's. `make check-sandbox`
+  proves each layer on the VM.
 
 ### Phase 11: test matrix and false-positive tuning (`scripts/harness.py`, `src/pwdog/sockets.py`)
 

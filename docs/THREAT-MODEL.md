@@ -112,8 +112,9 @@ access.
     everything before starting a thread, and checks the result in /proc.
     It refuses to run otherwise.
   - The sandbox has `ProtectSystem=strict`, a syscall filter,
-    address-family limits and W^X. `systemd-analyze security` scores it
-    1.8 (OK).
+    W^X, and no network at all: no IP sockets and every IP packet
+    dropped (ADR-0023). `systemd-analyze security` scores it
+    1.3 (OK; 1.8 before ADR-0023).
   - Code (`/opt/pwdog`) and config (`/etc/portwatchdog`) are root-owned,
     so the service can't change them.
 - **Residual:** CAP_NET_ADMIN is broad: routes, firewall rules,
@@ -162,11 +163,14 @@ access.
 
 - **Threat:** v1 sent every attacker address to ipinfo.io. That leaked
   data, and a spoofed flood could burn the API quota.
-- **Mitigation** (ADR-0017): offline DB-IP Lite GeoIP. The sensor has
-  no code that opens a network connection. The unit's address-family
-  filter does not enforce this: it still allows AF_INET/AF_INET6, because
-  reading interface addresses needs such a socket. `IPAddressDeny=any` in
-  the unit would enforce it, and is a candidate hardening.
+- **Mitigation** (ADR-0017, ADR-0023): offline DB-IP Lite GeoIP. The
+  sensor has no code that opens a network connection, and the kernel
+  enforces that. The unit allows only AF_UNIX and AF_NETLINK sockets
+  (seccomp on `socket()`), and `IPAddressDeny=any` drops every IP packet
+  of the service's cgroup (cgroup BPF). Interface addresses are read over
+  rtnetlink. Even a compromised sensor can't send its logs or profiles
+  anywhere. `pwdog status` shows "IP sockets refused", and
+  `make check-sandbox` proves each layer on its own.
 
 ## Residual risks, summarised
 

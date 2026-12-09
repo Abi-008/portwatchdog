@@ -23,18 +23,21 @@ Pick 3-4.
 - Ran the sensor with **zero Linux capabilities in steady state**:
   - a hardened systemd service (non-root user, ambient capabilities
     under NoNewPrivileges, seccomp filter, `systemd-analyze security`
-    1.8);
+    1.3);
   - a C loader that drops all privileges after attaching the XDP
-    program.
+    program;
+  - no network for the service at all: no IP sockets (seccomp) and every
+    IP packet of its cgroup dropped (cgroup BPF), while XDP keeps
+    watching the interface.
 
   v1 ran as root with an out-of-tree kernel module.
 - Wrote a **scored adversarial test matrix**: 71 scenarios covering scan
   types × timings, decoys, fragments, bad checksums, hping3 probes, benign
   traffic, and explicit coverage gaps. Each scenario uses its own source
   address and reports time to first alert. It found 4 real flaws, which
-  were fixed before release. 432 automated tests, 29 of which load the
+  were fixed before release. 455 automated tests, 30 of which load the
   real XDP program in network namespaces.
-- Recorded **22 architecture decision records**. They cover the
+- Recorded **23 architecture decision records**. They cover the
   tamper-evident SHA-256 hash-chained event log, the peer-credential-
   authenticated control socket, offline GeoIP enrichment and
   rate-limited desktop alerting.
@@ -94,7 +97,9 @@ Pick 3-4.
    undone.
 6. **Least privilege** ([ADR-0021](adr/0021-service-and-cli.md)):
    - three capabilities for about a second, then none;
-   - a hardened systemd unit;
+   - a hardened systemd unit with no network access: the process that
+     parses attacker bytes can't phone home even if compromised
+     ([ADR-0023](adr/0023-no-network-egress.md));
    - a CLI with no privilege, over a socket authenticated by kernel peer
      credentials ([0019](adr/0019-control-channel.md)).
 7. **Proof.** A scored matrix of 71 scenarios, with 0 false positives,
@@ -132,7 +137,7 @@ Also found and fixed in earlier phases:
 | Logs | Plain files + SQLite | Hash-chained SQLite + files, verifiable, hardened paths |
 | Operator interface | CLI shells out to `portwall block-ip` as root | Unprivileged CLI over a peer-credential socket, fixed command table |
 | Alerts | Root process sets DISPLAY and runs notify-send | User service, read-only, rate-limited, safe text |
-| Testing | Nmap and hping3 by hand, "some false positives" | 71-scenario scored matrix, 0 false positives, 432 automated tests |
+| Testing | Nmap and hping3 by hand, "some false positives" | 71-scenario scored matrix, 0 false positives, 455 automated tests |
 
 The full table, with reasons and ADR links, is in [ARCHITECTURE.md](../ARCHITECTURE.md#changes-from-v1-interview-material).
 
@@ -152,8 +157,8 @@ The full table, with reasons and ADR links, is in [ARCHITECTURE.md](../ARCHITECT
 - 0 ring-buffer drops over 106k packets of lab traffic. 0.1-0.2 % CPU, 35 MB RSS.
 - Privileges: 3 capabilities for under 1 s at start-up (0.8-0.9 s
   measured), then 0. `systemd-analyze
-  security` 1.8.
-- 432 tests (29 kernel), 22 ADRs, about 6k lines of Python and 1.1k of C.
+  security` 1.3 (1.8 before the network lockdown).
+- 455 tests (30 kernel), 23 ADRs, about 6k lines of Python and 1.1k of C.
 
 ## Known limits (say them before you're asked)
 

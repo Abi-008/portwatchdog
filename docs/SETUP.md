@@ -120,6 +120,7 @@ Two rules that keep the lab safe: **aim scans only at 10.10.10.10**, and
 | `make status` | What the running sensor is doing (control socket) |
 | `pwdog.ctl blocks` · `unblock <ip>` · `unblock --all` | Active blocks · lift one · lift all (enforce mode) |
 | `make install-service` · `make uninstall-service` | Run the sensor as a boot-time service · remove it |
+| `make check-sandbox` | Prove the service can't use the network (each lockdown layer on its own) |
 | `pwdog status` · `pwdog logs stats` · `pwdog blocks` | The one command once the service is installed (`pwdog help`) |
 | `sudo systemctl restart pwdog` · `journalctl -u pwdog -f` | Restart the service · follow its output |
 | `make notify` · `make install-notifier` | Desktop pop-ups in this terminal · start them with every login |
@@ -832,6 +833,64 @@ These commands should all print zeros:
 | `EBUSY` / XDP attach fails | `make run` or another sensor is attached: stop it |
 | Journal says `refusing to run with capabilities` | The capability drop failed; report it, don't remove the check |
 | `invalid configuration` | `sudo pwdog --config /etc/portwatchdog/config.json reload` shows the problem; fix with `sudoedit` |
+| `pwdog status` says `network sandbox: off` for the service | The installed unit predates ADR-0023: run `make install-service` again |
+| Service fails at start after an upgrade, journal shows `Address family not supported` | New code tried to open an IP socket. That is a bug to fix in the code, not a reason to add AF_INET back to the unit |
+
+### The service has no network access (ADR-0023)
+
+**Why.** The sensor reads attacker-controlled packets all day. If a bug
+ever let an attacker run code inside it, ADR-0021 already makes sure that
+code holds no capability. This makes sure it can't use the network
+either: no phoning home, no sending the logs out, no attacking others from
+this host. The sensor never needed the network. XDP watches the card from
+inside the driver and needs no socket.
+
+Two settings in `systemd/pwdog.service` do it, each on its own:
+
+- `RestrictAddressFamilies=AF_UNIX AF_NETLINK`: the service can't even
+  create a TCP, UDP, ICMP or raw socket (`socket()` fails with
+  EAFNOSUPPORT). AF_UNIX is for the control socket and the journal,
+  AF_NETLINK for asking the kernel about the card's addresses.
+- `IPAddressDeny=any`: systemd attaches a packet filter to the service's
+  cgroup that drops every IP packet it sends or receives (`connect()`
+  fails with EPERM).
+
+`PrivateNetwork=yes` is not used: it would put the service in an empty
+network namespace with no `ens160` to attach XDP to.
+
+**Steps.** It is part of the unit, so `make install-service` installs it
+(run it again after pulling this change). Then prove each layer on its
+own:
+
+    make check-sandbox
+
+It asks for your sudo password, then runs one small connection test as
+the `pwdog` user three times: with no restriction, with only the first
+setting, and with only the second. The target is Kali's SSH port
+(10.10.10.20:22), so Kali must be on. It makes one TCP handshake and sends
+no data. Another target: `sudo scripts/check_sandbox.sh <host> <port>`.
+
+**You should see**
+
+    baseline   CONNECTED
+    layer 1    socket() refused: EAFNOSUPPORT
+    layer 2    connect() refused: EPERM
+    installed unit:
+      RestrictAddressFamilies=AF_UNIX AF_NETLINK
+      IPAddressDeny=::/0 0.0.0.0/0
+      PrivateNetwork=no
+    running sensor reports:
+      "ip_sockets_refused":true
+    PASS: each layer blocks egress on its own
+
+and `pwdog status` has the line
+`network sandbox: IP sockets refused (no egress possible)`.
+
+| You see | Fix |
+|---|---|
+| `baseline could not connect` | Kali is off or SSH isn't running there; start it, or pass another reachable host and port |
+| `layer 2` shows `CONNECTED` | The kernel or systemd lacks cgroup BPF support; check `systemctl --version` shows `+BPF_FRAMEWORK` |
+| `"ip_sockets_refused":false` | The running unit is the old one: `make install-service` |
 
 ## Coming setups
 
@@ -847,6 +906,7 @@ Each lands here as its own section when its phase starts.
 | Blocking attackers (enforce mode) | Added 2026-12-09 | `mode: enforce`, `ctl blocks/block/unblock`, rollback |
 | Talk to the running sensor | Added 2026-12-09 | `make status`, `pwdog.ctl top/profile/reload`, SIGHUP |
 | Desktop notifications | Added 2026-12-09 | `make notify`, `make install-notifier` |
+| Service network lockdown | Added 2026-12-09 | `IPAddressDeny`, address families, `make check-sandbox` |
 | Attacker profiles and GeoIP | Added 2026-12-09 | `make geoip`, `make profiles`, `pwdog.profiles show` |
 | Scan harness | Added 2026-12-08, Phase 3/4 scenarios and Phase 11 matrix 2026-12-09 | Nineteen scenarios from Kali, DNS listener, `make run-log`, `make score`, hands-off runs over SSH |
 | Build and run the sensor | Added 2026-12-08 | `make bpf`, `make install-loader` (capabilities instead of root), `make run`, `make test-bpf` |

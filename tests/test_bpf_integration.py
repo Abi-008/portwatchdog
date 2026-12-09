@@ -38,6 +38,7 @@ from pwdog.ingest import (
     PayloadEvent,
     VerifiedEvent,
 )
+from pwdog.sensor import STATS_POLL
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bpf_send import (  # noqa: E402
@@ -705,11 +706,13 @@ def _caps_of(pid: int) -> dict[str, int]:
     return out
 
 
-def _service_like(base: Path, ambient: bool) -> tuple[Any, Path]:
+def _service_like(base: Path, ambient: bool, no_inet: bool = False) -> tuple[Any, Path]:
     """Start the sensor the way systemd/pwdog.service does: an unprivileged
     uid, NoNewPrivileges, bounding set of three, and (if `ambient`) those
     three as ambient capabilities. The loader is a root-owned copy with the
-    same file capabilities `make install-service` gives it."""
+    same file capabilities `make install-service` gives it. With `no_inet`,
+    the sensor also can't create IP sockets, like the unit's
+    RestrictAddressFamilies (ADR-0023)."""
     base.chmod(0o755)
     libexec = base / "libexec"
     libexec.mkdir(mode=0o755)
@@ -733,7 +736,9 @@ def _service_like(base: Path, ambient: bool) -> tuple[Any, Path]:
     sensor = subprocess.Popen(
         ["ip", "netns", "exec", NS_S, "setpriv", f"--reuid={NOBODY}", f"--regid={NOBODY}",
          "--clear-groups", *caps, "--bounding-set", f"-all,+{CAPS.replace(',', ',+')}",
-         "--no-new-privs", sys.executable, "-m", "pwdog.sensor", "--config", str(cfg),
+         "--no-new-privs",
+         *([sys.executable, str(ROOT / "tests" / "no_inet.py"), "--"] if no_inet else []),
+         sys.executable, "-m", "pwdog.sensor", "--config", str(cfg),
          "--loader", str(loader), "--alerts-only"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=state,
     )  # fmt: skip
@@ -801,6 +806,42 @@ def test_without_ambient_caps_no_new_privs_keeps_the_loader_powerless(
         out, err = sensor.communicate(timeout=10)
     assert code != 0, out
     assert "loader" in err.lower(), err
+
+
+def test_service_works_without_any_ip_socket(lab: dict[str, str], svc_dir: Path) -> None:
+    """ADR-0023: with IP sockets forbidden (the unit's address-family
+    filter), the sensor still learns its own address (rtnetlink), the
+    loader still attaches XDP, detection and the control socket still work,
+    and the sensor reports the sandbox as in force. Before ADR-0023 the
+    sensor read its IPv4 address through an AF_INET socket, so under this
+    filter `local` came back empty."""
+    from pwdog.control import request
+
+    sensor, sock = _service_like(svc_dir, ambient=True, no_inet=True)
+    try:
+        assert sensor.poll() is None, sensor.communicate(timeout=5)
+        for port in range(3100, 3112):
+            send(lab, "0x29", port)
+        time.sleep(1.0)
+        status = request(sock, "status")["data"]
+        assert status["alerts"] >= 1
+        assert status["ip_sockets_refused"] is True
+        assert SENSOR_IP in status["local"]
+        # Kernel counters are polled (lab finding: status used to show the
+        # previous request's answer). After one poll period they cover the
+        # scan: the kernel saw at least every frame the sensor processed.
+        time.sleep(STATS_POLL + 1.0)
+        status = request(sock, "status")["data"]
+        assert status["loader_stats_age"] is not None
+        assert status["loader_stats_age"] <= STATS_POLL + 1.0
+        assert status["loader_stats"]["packets"] >= status["packets"] >= 12
+    finally:
+        sensor.terminate()
+        out, err = sensor.communicate(timeout=10)
+    records = [json.loads(x) for x in out.splitlines() if x.startswith("{")]
+    (started,) = [r for r in records if r.get("event") == "started"]
+    assert started["ip_sockets_refused"] is True, err
+    assert SENSOR_IP in started["local"] and started["capabilities_dropped"] is True
 
 
 def threading_count(pid: int) -> int:

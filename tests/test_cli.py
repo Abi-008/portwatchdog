@@ -112,6 +112,17 @@ def test_unit_grants_exactly_three_capabilities_and_no_privilege_gain() -> None:
     assert "/etc/portwatchdog/config.json" in svc["ExecStart"]
 
 
+def test_unit_forbids_all_network_use() -> None:
+    """ADR-0023: no IP or packet sockets (seccomp on socket()), and a cgroup
+    filter that drops every IP packet the service sends or receives. Not
+    PrivateNetwork: in an empty namespace there is no NIC to attach XDP to."""
+    svc = _unit()["Service"]
+    assert set(svc["RestrictAddressFamilies"].split()) == {"AF_UNIX", "AF_NETLINK"}
+    assert svc["IPAddressDeny"] == "any"
+    assert "IPAddressAllow" not in svc
+    assert svc.get("PrivateNetwork", "no") == "no"
+
+
 def test_unit_directories_match_the_service_config() -> None:
     svc = _unit()["Service"]
     assert svc["LogsDirectory"] == "pwdog" and service_config.LOG_DIR == "/var/log/pwdog"

@@ -37,6 +37,12 @@ def _status(d: dict[str, Any]) -> str:
         f"geoip {d['geoip'] or 'off'}  log errors {d['log_errors']}  "
         f"control refusals {d['control_refused']}",
     ]
+    if "ip_sockets_refused" in d:  # ADR-0023; older sensors don't report it
+        lines.append(
+            "network sandbox: IP sockets refused (no egress possible)"
+            if d["ip_sockets_refused"]
+            else "network sandbox: off (IP sockets allowed; normal when run by hand)"
+        )
     enf = d.get("enforcement")
     if enf:  # Phase 9: an operator checking status must see that blocking is on
         paused = "  PAUSED (ctl resume)" if enf.get("paused") else ""
@@ -51,7 +57,9 @@ def _status(d: dict[str, Any]) -> str:
         lines.append(f"alert types: {types}")
     if d["loader_stats"]:
         stats = ", ".join(f"{k} {v}" for k, v in d["loader_stats"].items())
-        lines.append(f"kernel counters: {stats}")
+        age = d.get("loader_stats_age")
+        when = f" ({age:.0f}s ago)" if isinstance(age, int | float) else ""
+        lines.append(f"kernel counters{when}: {stats}")
     return "\n".join(lines)
 
 

@@ -14,15 +14,12 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
-import fcntl
-import ipaddress
 import json
 import os
 import signal
-import socket
-import struct
 import sys
 import time
+from collections import deque
 from pathlib import Path
 from types import FrameType
 
@@ -45,6 +42,7 @@ from pwdog.flow_table import (
 )
 from pwdog.fragment_detector import FragmentDetector
 from pwdog.gate import BlockRefused, Gate, default_gateways, dns_servers
+from pwdog.ifaddr import interface_addresses, ip_sockets_refused
 from pwdog.ingest import (
     DEFAULT_LOADER,
     ControlEvent,
@@ -62,8 +60,9 @@ from pwdog.signature_scan_detector import Alert, ProbeType, SignatureScanDetecto
 from pwdog.slow_scan_detector import SlowScanDetector
 from pwdog.sockets import existing_connections
 
-SIOCGIFADDR = 0x8915
 ECE_CWR = 0xC0
+STATS_POLL = 5.0  # seconds between kernel-counter polls
+STATS_LOG = 120  # every 120th poll (10 min) is also logged
 FLAG_NAMES = ((FIN, "F"), (SYN, "S"), (RST, "R"), (PSH, "P"), (ACK, "A"), (URG, "U"))
 
 
@@ -78,23 +77,13 @@ def local_addresses(iface: str) -> set[Addr]:
 
     XDP sees only inbound frames, so 'local' means 'one of the addresses this
     interface answers to': packets from these are ours, not a remote's.
+    Read over rtnetlink, not an AF_INET socket: the service may not create
+    IP sockets at all (ADR-0023).
     """
-    addrs: set[Addr] = set()
-    try:  # primary IPv4 address
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            req = struct.pack("256s", iface.encode()[:15])
-            res = fcntl.ioctl(s.fileno(), SIOCGIFADDR, req)
-            addrs.add(ipaddress.IPv4Address(res[20:24]))
-    except OSError:
-        pass
-    try:  # IPv6: /proc/net/if_inet6 lines are "<hex addr> idx plen scope flags name"
-        for line in Path("/proc/net/if_inet6").read_text().splitlines():
-            parts = line.split()
-            if len(parts) == 6 and parts[5] == iface:
-                addrs.add(ipaddress.IPv6Address(bytes.fromhex(parts[0])))
-    except OSError:
-        pass
-    return addrs
+    try:
+        return interface_addresses(iface)
+    except (OSError, ValueError):
+        return set()
 
 
 _event_log: EventLog | None = None
@@ -269,6 +258,14 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
     counts = {"packets": 0, "alerts": 0}
     alert_types: dict[str, int] = {}
     loader_stats: dict[str, object] = {}
+    # Kernel counters are polled, not fetched by `status`: the loader answers
+    # asynchronously, so a status that asked for them could only ever show
+    # the answer to the *previous* request (lab finding: "packets 5" next to
+    # 51218 seen). Polled every STATS_POLL s, they are never older than that;
+    # `status` says how old. Only every STATS_LOG-th answer, and the loader's
+    # final one at exit, goes to the journal and the log.
+    stats_at: float | None = None
+    stats_quiet: deque[bool] = deque()  # one flag per request in flight, in order
     stop = False
     reload_requested = False
 
@@ -348,6 +345,9 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
             return 1
     if control is not None:
         control.start()
+    # Proof from inside the process that the unit's network sandbox holds
+    # (ADR-0023). Run by hand it is False: nothing forbids IP sockets there.
+    sandboxed = ip_sockets_refused()
 
     protected = set(local)
     if cfg.enforcement.protect_gateway_and_dns:
@@ -373,6 +373,7 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
             "geoip": geoip.source,
             "protected": sorted(str(a) for a in protected),
             "capabilities_dropped": dropped is not None,
+            "ip_sockets_refused": sandboxed,
             "existing_connections": seeded,
             "uid": os.geteuid(),
         }
@@ -385,7 +386,6 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
         if req.cmd == "ping":
             return {"pong": True, "version": __version__}
         if req.cmd == "status":
-            loader.request_stats()  # the answer arrives as an event; next status shows it
             return {
                 "version": __version__,
                 "uptime": round(time.monotonic() - started_mono, 1),
@@ -401,9 +401,13 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
                 "profiles": len(profiler.profiles),
                 "high_risk": sum(p.reputation == "high" for p in profiler.profiles.values()),
                 "geoip": geoip.source,
+                "ip_sockets_refused": sandboxed,
                 "log_errors": _event_log.counters.errors if _event_log else 0,
                 "control_refused": control.refused if control else 0,
                 "loader_stats": loader_stats,
+                "loader_stats_age": (
+                    None if stats_at is None else round(time.monotonic() - stats_at, 1)
+                ),
                 "blocks_active": len(gate.blocks(now)),
                 "enforcement": gate.counters
                 | {"paused": gate.paused_until > now, "protected": len(protected)},
@@ -464,6 +468,8 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
     if control is not None:
         emit({"event": "control_listening", "socket": str(control.path)})
     last_expire = last_slow_expire = last_prune = last_save = time.monotonic()
+    last_stats = 0.0  # first poll on the first loop pass
+    stats_polls = 0
     with loader:
         try:
             for ev in loader.events(timeout=0.5):
@@ -557,15 +563,20 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
                 elif isinstance(ev, ControlEvent):
                     if ev.kind == "expired" and isinstance(ev.data.get("addr"), str):
                         gate.expired(ev.data["addr"])
+                    quiet = False
                     if ev.kind == "stats":
                         loader_stats.clear()
                         loader_stats.update({k: v for k, v in ev.data.items() if k != "kind"})
-                    emit(
-                        {
-                            "event": f"loader_{ev.kind}",
-                            **{k: v for k, v in ev.data.items() if k != "kind"},
-                        }
-                    )
+                        stats_at = time.monotonic()
+                        # An unrequested answer (the loader's final report) is never quiet.
+                        quiet = stats_quiet.popleft() if stats_quiet else False
+                    if not quiet:
+                        emit(
+                            {
+                                "event": f"loader_{ev.kind}",
+                                **{k: v for k, v in ev.data.items() if k != "kind"},
+                            }
+                        )
                 if control is not None:
                     control.serve_pending(handle)
                 if reload_requested:
@@ -575,6 +586,11 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
                     except ValueError:
                         pass  # reported by do_reload; the old config stays
                 now = time.monotonic()
+                if now - last_stats >= STATS_POLL and len(stats_quiet) < 4:
+                    stats_polls += 1
+                    stats_quiet.append(stats_polls % STATS_LOG != 0)
+                    loader.request_stats()
+                    last_stats = now
                 if now - last_expire >= 1.0:
                     table.expire(now)
                     if _event_log is not None:
