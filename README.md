@@ -21,9 +21,9 @@ is about closing that hole without losing detection.
 | | |
 |---|---|
 | Detection | 6 TCP scan types × Nmap T1-T5, decoys, fragments, padding, bad checksums, DNS AXFR/ANY/version, HTTP scanner UA, recon paths, directory sweeps, spoofed client headers |
-| Lab results | 71/71 scored scenarios, 61 attacks detected, **0 false positives** in 7 benign traffic suites ([results](notes/harness/results.md)) |
+| Lab results | 71 scored scenarios, 61 of them attacks. The full run passed 70; the one miss was a real bug (a reused source port hid a request), now fixed and passing on re-run. **0 false positives** in 7 benign traffic scenarios ([results](notes/harness/results.md)) |
 | Speed | Median 0.1 s to first alert. `-T1` "sneaky" scans are caught in 135 s by a separate hour-long ledger |
-| Cost | 0.1-0.2 % CPU, 35 MB RSS, **0 dropped events** over 106k packets of attack traffic |
+| Cost | 0.1-0.2 % CPU, 35 MB RSS, **0 dropped events** over 106k packets of lab traffic |
 | Privilege | Runs as user `pwdog`. After start-up **no process holds any capability** (v1: root + kernel module) |
 | Tests | 432 tests, including 29 that load the real XDP program into network namespaces |
 | Decisions | 22 ADRs, each with the alternatives rejected ([docs/adr](docs/adr/README.md)) |
@@ -83,8 +83,10 @@ flowchart LR
    - a high *connection score*, built only from alerts on payloads inside
      kernel-verified connections;
    - a verified identity;
-   - not protected: the allowlist, this host, the gateway, the DNS
-     servers and non-unicast addresses are never blocked;
+   - not protected: the allowlist, this host's addresses on the watched
+     interface, the default gateway, the DNS servers, and addresses that
+     aren't a single host (loopback, multicast, broadcast, reserved) are
+     never blocked;
    - a closed circuit breaker.
 
    Blocks expire: 10 minutes at first, doubling per repeat, at most a
@@ -149,7 +151,8 @@ make install-service    # run as a hardened systemd service (asks for sudo once)
 
 pwdog status            # what the sensor is doing
 pwdog top               # highest-risk sources right now
-pwdog logs stats        # event counts, hash-chain check
+pwdog logs stats        # event counts by type and severity
+pwdog logs verify       # recompute the hash chain: was anything edited?
 pwdog blocks            # active blocks (enforce mode)
 ```
 
@@ -176,10 +179,12 @@ and on the sensor run `make score-service` for the scored table.
 - **TCP only.** UDP, SCTP, IP-protocol and ICMP scans are not detected.
   The test matrix lists them as gaps instead of leaving them out.
 - **Host-based.** It protects the machine it runs on, not a network.
-- **Scanners that never complete a handshake are never blocked**, only
-  alerted on. That is the price of never blocking a forged address.
-- **`CAP_NET_ADMIN` is broad**, but the service holds it for about a
-  second at start-up. See the [threat model](docs/THREAT-MODEL.md).
+- **Port scans alone never cause a block**, even from a verified
+  address: only recon sent inside real connections does. A scanner that
+  never completes a handshake is alerted on, never blocked. That is the
+  price of never blocking a forged address.
+- **`CAP_NET_ADMIN` is broad**, but the service holds it only at start-up:
+  under a second (0.8-0.9 s measured from the journal). See the [threat model](docs/THREAT-MODEL.md).
 - Blocks and offence history do not survive a restart. That is fail-open
   by design.
 

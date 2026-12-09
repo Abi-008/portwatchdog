@@ -13,7 +13,7 @@ Pick 3-4.
   with **eBPF/XDP** (C, CO-RE) and Python. It detects 6 TCP scan types at
   all Nmap timing templates, plus fragmentation evasion, DNS zone-transfer
   attempts and web scanners. Median **0.1 s** to alert, **0 false
-  positives** across 7 benign-traffic suites, **0 dropped events** under
+  positives** in 7 benign-traffic scenarios, **0 dropped events** under
   attack traffic.
 - Designed **verification-gated enforcement**. A source is blocked only on
   evidence carried inside TCP connections the kernel confirmed
@@ -138,8 +138,9 @@ The full table, with reasons and ADR links, is in [ARCHITECTURE.md](../ARCHITECT
 
 ## Numbers to remember
 
-- 71/71 scored lab scenarios pass, and 61 of them are attacks.
-- 0 false positives in 7 benign suites: browsing, a 35-page visit, 300
+- 71 scored lab scenarios, 61 of them attacks. The full run passed 70/71.
+  The miss was flaw 4 above, which was fixed and passed on re-run.
+- 0 false positives in 7 benign scenarios: browsing, a 35-page visit, 300
   health checks, a few ports, DNS, retries, and the host's own internet
   use.
 - Time to first alert:
@@ -148,19 +149,21 @@ The full table, with reasons and ADR links, is in [ARCHITECTURE.md](../ARCHITECT
   - 55 s with a 5 s scan delay;
   - 77 s with a 7 s delay (caught by the slow ledger);
   - 135 s at T1.
-- 0 ring-buffer drops over 106k attack packets. 0.1-0.2 % CPU, 35 MB RSS.
-- Privileges: 3 capabilities for about 1 s, then 0. `systemd-analyze
+- 0 ring-buffer drops over 106k packets of lab traffic. 0.1-0.2 % CPU, 35 MB RSS.
+- Privileges: 3 capabilities for under 1 s at start-up (0.8-0.9 s
+  measured), then 0. `systemd-analyze
   security` 1.8.
 - 432 tests (29 kernel), 22 ADRs, about 6k lines of Python and 1.1k of C.
 
 ## Known limits (say them before you're asked)
 
-- TCP only. UDP, SCTP and ICMP scans are not detected, and the matrix
-  lists them as gaps.
+- TCP only. UDP, SCTP, IP-protocol and ICMP scans are not detected, and
+  the matrix lists them as gaps.
 - Host-based: it protects one machine, not a network.
-- A scanner that never completes a handshake is alerted on, never
+- Port scans alone never cause a block, even from a verified address.
+  A scanner that never completes a handshake is alerted on, never
   blocked. That's the cost of never blocking a forged address.
-- CAP_NET_ADMIN is held for about a second at start-up.
+- CAP_NET_ADMIN is held for under a second at start-up.
 - Blocks don't survive a restart (fail open).
 
 The [threat model](THREAT-MODEL.md) has the full list. Deeper Q&A

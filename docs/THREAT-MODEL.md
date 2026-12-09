@@ -41,8 +41,8 @@ access.
 
   ADR-0002, ADR-0014.
 - **Tested:** kernel tests in network namespaces with a bogus IHL and an
-  overlong IPv6 extension chain. Lab: 106k attack packets, 0 malformed
-  misreads, 0 ring-buffer drops.
+  overlong IPv6 extension chain. Lab: 106k packets across the Phase 10
+  and 11 runs, 0 counted malformed, 0 ring-buffer drops.
 
 ### 2. Payload parsing (userspace)
 
@@ -73,11 +73,13 @@ access.
   3. A re-block needs new connection-bound evidence since the last block
      or unblock. *Found in lab testing:* a stray late alert re-blocked
      a source 0.7 s after an operator unblocked it, on old evidence.
-  4. The allowlist, this host, the default gateway, the DNS resolvers and
-     non-unicast addresses can never be blocked, manually or
-     automatically.
-  5. A circuit breaker turns 20 or more blocks a minute into a 10-minute
-     pause: a mass false positive degrades to alerting.
+  4. The allowlist, this host's addresses on the watched interface, the
+     default gateway, the DNS resolvers, and addresses that aren't a
+     single host (unspecified, loopback, multicast, broadcast, reserved)
+     can never be blocked, manually or automatically.
+  5. A circuit breaker: after 20 automatic blocks within a minute, the
+     next one pauses automatic blocking for 10 minutes (`pwdog resume`
+     re-arms it). A mass false positive degrades to alerting.
   6. Blocks expire (TTL 600 s doubling, cap 24 h). Stopping the sensor
      lifts every block (fail open).
 - **Residual:** a real attacker who completes handshakes from an address
@@ -115,7 +117,8 @@ access.
   - Code (`/opt/pwdog`) and config (`/etc/portwatchdog`) are root-owned,
     so the service can't change them.
 - **Residual:** CAP_NET_ADMIN is broad: routes, firewall rules,
-  interfaces. It is held for about a second at start-up. A bug in that
+  interfaces. It is held only at start-up: 0.8-0.9 s measured from the
+  journal (unit started → `started` event with `capabilities_dropped`). A bug in that
   window, in libbpf or the loader before it drops, is the remaining
   kernel-adjacent risk.
 
@@ -150,7 +153,8 @@ access.
 - **Mitigation** (ADR-0018):
   - A per-source cooldown with summaries, and a global cap of 6 a minute
     plus a storm notice.
-  - High-reputation sources and block events bypass the cap.
+  - Two pop-ups bypass the cap: a source rising to high risk, and a
+    block.
   - Pop-up text is built from validated fields only.
   - The notifier runs as the desktop user, read-only.
 
@@ -158,13 +162,17 @@ access.
 
 - **Threat:** v1 sent every attacker address to ipinfo.io. That leaked
   data, and a spoofed flood could burn the API quota.
-- **Mitigation** (ADR-0017): offline DB-IP Lite GeoIP. No network calls
-  from the sensor at all: the unit restricts address families.
+- **Mitigation** (ADR-0017): offline DB-IP Lite GeoIP. The sensor has
+  no code that opens a network connection. The unit's address-family
+  filter does not enforce this: it still allows AF_INET/AF_INET6, because
+  reading interface addresses needs such a socket. `IPAddressDeny=any` in
+  the unit would enforce it, and is a candidate hardening.
 
 ## Residual risks, summarised
 
-1. CAP_NET_ADMIN during start-up (about a second).
-2. TCP only: UDP, SCTP and ICMP reconnaissance are not detected.
+1. CAP_NET_ADMIN during start-up (under a second).
+2. TCP only: UDP, SCTP, IP-protocol and ICMP reconnaissance are not
+   detected.
 3. Below-threshold scans are not detected; the thresholds are a tuning
    choice.
 4. Log-tail truncation needs an off-host hash anchor.
