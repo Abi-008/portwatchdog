@@ -102,3 +102,12 @@ recon requests (DNS zone transfers, scanner User-Agents, probe paths, path
 sweeps) over their own real connections. Kernel tests: forged scans plus
 forged HTTP segments from a verified address do not block; Nikto-style
 requests over real connections do, and `unblock` restores reachability.
+
+**Second lab finding (same day): newer evidence only.** The gate re-runs on
+every alert, and the connection score decays over 24 h, so it stays high
+long after the requests that raised it. In the lab a stray nikto request
+0.7 s after `ctl unblock` re-blocked the source with a doubled TTL on the
+same evidence, and forged scans after a block expired could do the same to
+a real host. An automatic block now also needs connection-bound evidence
+newer than the source's last block or unblock (`Gate.last_action`, capped
+like the offence table).
