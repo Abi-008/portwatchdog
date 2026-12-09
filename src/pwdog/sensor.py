@@ -29,7 +29,19 @@ from pwdog import __version__
 from pwdog.app_detector import AppDetector
 from pwdog.config_manager import DEFAULT_PATH, Config, ConfigError, ConfigManager
 from pwdog.control import ControlError, ControlServer, Request
-from pwdog.flow_table import ACK, FIN, PSH, RST, SYN, URG, Addr, FlowTable, Packet
+from pwdog.flow_table import (
+    ACK,
+    FIN,
+    PSH,
+    RST,
+    SYN,
+    URG,
+    Addr,
+    FlowState,
+    FlowTable,
+    Packet,
+    flow_key,
+)
 from pwdog.fragment_detector import FragmentDetector
 from pwdog.gate import BlockRefused, Gate, default_gateways, dns_servers
 from pwdog.ingest import (
@@ -114,6 +126,12 @@ class Detectors:
         )
         self.fragment = FragmentDetector(cfg.detection.fragment)
         self.app = AppDetector(cfg.detection.app)
+        # Same rules, fed only payloads from kernel-verified connections. Its
+        # alerts are not shown (the one above already raised them); they are
+        # the evidence the enforcement gate may act on (ADR-0020 amendment).
+        # A separate instance, so forged payloads can't top up a count that a
+        # real request then completes.
+        self.app_bound = AppDetector(cfg.detection.app)
 
     def probe(self, pkt: Packet, ts: float, ttl: int, window: int) -> list[Alert]:
         """One TCP segment, whether XDP parsed it or the fragment tracker rebuilt it."""
@@ -461,6 +479,13 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
                         continue  # only requests addressed to this host
                     for alert in detectors.app.observe(ev):
                         emit_alert(alert, ev.src)
+                    flow = table.get(flow_key(6, ev.src, ev.sport, ev.dst, ev.dport))
+                    if ev.proto == 6 and flow is not None and flow.state is FlowState.VERIFIED:
+                        for alert in detectors.app_bound.observe(ev):
+                            prof = profiler.observe_bound(alert, time.time())
+                            if prof is not None:
+                                for decision in gate.consider(prof, time.time()):
+                                    emit(decision)
                 elif isinstance(ev, VerifiedEvent):
                     if ev.dst not in local:  # another interface's socket: not ours to judge
                         continue

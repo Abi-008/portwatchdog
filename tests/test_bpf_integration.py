@@ -545,19 +545,73 @@ def _attack(lab: dict[str, str]) -> None:
         send(lab, "0x29", port)
 
 
-def test_enforce_blocks_a_verified_attacker_and_unblock_restores(
+HTTP_LISTENER = ("import socket;s=socket.socket();s.setsockopt(socket.SOL_SOCKET,"
+                 "socket.SO_REUSEADDR,1);s.bind(('0.0.0.0',8080));s.listen(16)\n"
+                 "for _ in range(32):\n c=s.accept()[0];c.settimeout(2)\n"
+                 " try:\n  c.recv(4096);c.sendall(b'HTTP/1.1 404 Not Found\\r\\n"
+                 "Content-Length: 0\\r\\n\\r\\n')\n except OSError:\n  pass\n"
+                 " c.close()")  # fmt: skip
+
+RECON = ("/.git/HEAD", "/.env", "/wp-admin/", "/phpmyadmin/")
+
+
+def _http_get(path: str, ua: str = "Mozilla/5.00 (Nikto/2.5.0) (Evasions:None)") -> bool:
+    """One real HTTP request over a real TCP connection from the attacker namespace."""
+    req = f"GET {path} HTTP/1.1\\r\\nHost: target\\r\\nUser-Agent: {ua}\\r\\n\\r\\n"
+    res = sh("ip", "netns", "exec", NS_A, sys.executable, "-c",
+             f"import socket;c=socket.create_connection(('{SENSOR_IP}',8080),timeout=2);"
+             f"c.sendall(b'{req}');c.recv(4096);c.close()", check=False)  # fmt: skip
+    return res.returncode == 0
+
+
+def test_enforce_ignores_forged_scans_from_a_verified_address(
     lab: dict[str, str], tmp_path: Path
 ) -> None:
-    """Phase 9 end to end: handshake (verified) + high-risk scans -> XDP drop -> unblock."""
+    """Lab finding (ADR-0020 amendment): the address is verified by a real
+    handshake, but the high-risk scans are crafted packets anyone could forge
+    with that source. Proven identity + unproven evidence must not block."""
     from pwdog.control import request
 
     server = subprocess.Popen(["ip", "netns", "exec", NS_S, sys.executable, "-c", LISTENER])
     sensor, sock = _enforce_sensor(tmp_path)
     try:
         time.sleep(0.3)
-        assert _connects()  # a real handshake: the attacker's address is now proven
+        assert _connects()  # the address is now proven
         time.sleep(0.5)
-        _attack(lab)
+        _attack(lab)  # 90 points of forgeable evidence
+        for i, path in enumerate(RECON):  # web recon in crafted segments, no connection
+            req = f"GET {path} HTTP/1.1\r\nHost: x\r\nUser-Agent: Nikto/2.5.0\r\n\r\n"
+            send_frames(lab, ipv4_packet(ATTACKER_IP, SENSOR_IP, 6,
+                                         tcp_segment(43000 + i, 8080, req.encode())))
+        time.sleep(1.0)
+        prof = request(sock, "profile", {"ip": ATTACKER_IP})["data"]
+        assert prof["identity"] == "verified" and prof["reputation"] == "high"
+        assert prof["connection_score"] == 0
+        assert request(sock, "blocks")["data"] == []
+        assert _connects()
+    finally:
+        sensor.terminate()
+        out, err = sensor.communicate(timeout=10)
+        server.kill()
+        server.wait()
+    records = [json.loads(x) for x in out.splitlines() if x.startswith("{")]
+    assert not [r for r in records if r.get("event") == "block"], out + err
+
+
+def test_enforce_blocks_recon_over_verified_connections_and_unblock_restores(
+    lab: dict[str, str], tmp_path: Path
+) -> None:
+    """Phase 9 end to end: Nikto-style requests inside real TCP connections
+    (evidence bound to the handshake) -> XDP drop -> unblock -> reachable again."""
+    from pwdog.control import request
+
+    server = subprocess.Popen(["ip", "netns", "exec", NS_S, sys.executable, "-c",
+                               HTTP_LISTENER])  # fmt: skip
+    sensor, sock = _enforce_sensor(tmp_path)
+    try:
+        time.sleep(0.3)
+        sent = [_http_get(path) for path in RECON]
+        assert sent[0]
         time.sleep(1.0)
         (blk,) = request(sock, "blocks")["data"]
         assert blk["ip"] == ATTACKER_IP and blk["ttl"] == 30 and blk["by"] == "auto"
@@ -566,7 +620,7 @@ def test_enforce_blocks_a_verified_attacker_and_unblock_restores(
         rec = request(sock, "unblock", {"ip": ATTACKER_IP})["data"]
         assert rec["was_blocked"] is True
         time.sleep(0.3)
-        assert _connects()  # rollback works
+        assert _http_get("/")  # rollback works
         assert request(sock, "blocks")["data"] == []
     finally:
         sensor.terminate()
@@ -575,8 +629,9 @@ def test_enforce_blocks_a_verified_attacker_and_unblock_restores(
         server.wait()
     records = [json.loads(x) for x in out.splitlines() if x.startswith("{")]
     (block,) = [r for r in records if r.get("event") == "block"]
-    assert block["rule"] == "verified_high_risk" and block["identity"] == "verified"
-    assert block["threat_score"] >= 70 and block["src"] == ATTACKER_IP
+    assert block["rule"] == "verified_high_risk" and block["identity"] == "verified", out + err
+    assert block["connection_score"] >= 70 and block["src"] == ATTACKER_IP
+    assert block["connection_evidence"].get("http_recon_path", 0) >= 1
     assert any(r.get("event") == "unblock" for r in records)
     logged = (tmp_path / "logs" / "blocked_ips.log").read_text()
     assert '"event":"block"' in logged and '"event":"unblock"' in logged

@@ -21,7 +21,10 @@ block needs all of:
 1. `mode` is `enforce`. The default `alert_only` logs a `would_block` with
    the same evidence instead, once per source per TTL: a dry run an operator
    can review before switching on.
-2. **High reputation** (ADR-0017 score ≥ `profiler.high_score`).
+2. **High connection score** (≥ `profiler.high_score`): the ADR-0017
+   score computed only from alerts whose packets arrived inside a
+   kernel-verified TCP connection (see the amendment below). The overall
+   threat score still drives reputation and alerts, not blocks.
 3. **Verified identity**: the source completed a TCP handshake that the
    kernel saw (ADR-0009). Pre-handshake probes are spoofable, so a source
    seen only through them is never blocked, however bad it looks. The check
@@ -69,3 +72,33 @@ host firewall, and a scan detector has no business closing services.
   kernel; the drop happens in the XDP fast path before the network stack.
 - Blocks do not survive a sensor restart (fail open by design); offence
   history is in memory and resets too.
+
+## Amendment (2026-12-09): bind the evidence, not just the address
+
+**Lab finding.** The first version checked "reputation high" and "identity
+verified" as two independent facts about an address. On pwdog-dev the lab
+showed the gap: crafted scans with a forged source X raised X's threat score
+to high, and X's later ordinary connection (one curl) verified the address.
+The gate then blocked X, so anyone who knew a client's address could get it
+blocked by forging scans and waiting for the client's normal traffic.
+Verification proved the address was real; it proved nothing about who sent
+the scans.
+
+**Fix.** Each profile keeps a second score, the **connection score**, with
+the same weights, new-type doubling and half-life, fed only by
+application-layer alerts (Phase 4) from payloads on a flow the kernel saw
+complete a handshake (`FlowState.VERIFIED`). A second `AppDetector`
+instance sees only those payloads, so its windows and thresholds can't be
+padded by forged segments. The gate blocks on `connection_score ≥ high`
+plus verified identity; the block record carries `connection_score` and
+`connection_evidence`.
+
+**Consequences.** Port scans (signature, slow scan, fragments) never cause
+an automatic block any more, however many there are: all of them are
+pre-handshake or crafted packets, so any of them can be forged. They still
+alert, raise reputation and show up as `would_block` context; an operator
+can block by hand. Automatic blocks are reserved for sources that sent
+recon requests (DNS zone transfers, scanner User-Agents, probe paths, path
+sweeps) over their own real connections. Kernel tests: forged scans plus
+forged HTTP segments from a verified address do not block; Nikto-style
+requests over real connections do, and `unblock` restores reachability.

@@ -696,8 +696,11 @@ profile counts. Add `--json` for the raw answer.
 enforce mode it also blocks (Phase 9): packets from the attacker are dropped
 in the network card's driver (XDP) before Ubuntu even processes them. To keep
 it from ever being turned against you, it blocks only a source that is both
-**high risk** and **verified** (it completed a real TCP connection, so its
-address can't be faked). It never blocks the allowlist, this machine, your
+**verified** (it completed a real TCP connection, so its address can't be
+faked) and did something high risk **inside its own connections** (web or
+DNS recon requests such as Nikto or dirb). Port scans alone never trigger a
+block, because their packets can be forged with someone else's address;
+they still alert, and you can block by hand (`ctl block`). It never blocks the allowlist, this machine, your
 default gateway or your DNS servers. Every block expires (10 minutes the
 first time, doubling for repeat offenders, at most a day).
 

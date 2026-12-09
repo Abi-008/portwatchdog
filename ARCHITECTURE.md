@@ -363,25 +363,28 @@ Each row is a deliberate deviation from the original architecture, with the reas
   weapon: drop traffic from sources that have proven both that they are
   attacking and that their address is real.
 - **Design (ADR-0020).** After each alert (and when a high-risk source
-  completes a handshake) `Gate.consider` checks: mode enforce, reputation
-  high, identity verified, not protected, circuit breaker closed. A block
+  completes a handshake) `Gate.consider` checks: mode enforce, connection
+  score high (only alerts from payloads on kernel-verified flows count;
+  lab finding, ADR-0020 amendment), identity verified, not protected, circuit breaker closed. A block
   goes to the loader's `block <ip> <ttl>` (ADR-0011) and into the XDP map,
   where packets from that source are dropped before the stack. TTL 600 s,
   doubling per repeat offence. `alert_only` logs `would_block` instead.
   Operator commands via the control socket; block pop-ups via the notifier.
-- **Security notes.** Spoofable sources never blocked; allowlist, own
+- **Security notes.** Spoofable sources and forgeable evidence (port scans, segments outside a verified flow) never cause a block; allowlist, own
   addresses, gateway, resolvers and non-unicast addresses never blocked,
   manually or automatically; bounded active blocks and offence table;
   automation pauses on a block storm; every decision logged with evidence;
   fail open on expiry and on sensor exit.
-- **Tests.** `tests/test_gate.py` (22 cases: the rule, spoofed never
+- **Tests.** `tests/test_gate.py` (23 cases: forged scans then an
+  innocent connection never block, bound evidence decays, the rule, spoofed never
   blocked, late verification, medium not enough, no double block,
   protected/allowlisted/non-host addresses, TTL escalation and cap,
   unblock/unblock_all, expiry, alert_only dry run, circuit breaker and
   resume, block limit, manual evidence, gateway/DNS discovery); config and
-  notifier cases; 2 kernel tests: a verified attacker is really dropped by
-  XDP and `unblock` restores it; a spoofed-only high-risk source and an
-  allowlisted one are never blocked.
+  notifier cases; 3 kernel tests: Nikto-style requests over real
+  connections are dropped by XDP and `unblock` restores them; forged scans
+  and forged HTTP segments from a verified address don't block; a
+  spoofed-only high-risk source and an allowlisted one are never blocked.
 - **Logging.** `block`, `would_block`, `unblock`, `block_refused`,
   `enforcement_paused`/`resumed` and the loader's `loader_expired` go to
   `blocked_ips.log` and `logs.db`.

@@ -44,14 +44,21 @@ class Lab:
             high_score=70.0,
         )
 
-    def attack(self, src: str = ATTACKER, now: float = T0, verified: bool = True) -> list[dict]:
-        """invalid_flags (60) + xmas_scan (30) = 90: high risk."""
-        if verified:
+    def attack(self, src: str = ATTACKER, now: float = T0, bound: bool = True) -> list[dict]:
+        """Web recon (60) + path sweep (30) = 90: high risk.
+
+        bound=True: the requests came inside kernel-verified connections, so
+        the evidence is the source's own. bound=False: the same alerts from
+        payloads outside any verified connection (forgeable).
+        """
+        if bound:
             self.profiler.handshake_verified(ipaddress.ip_address(src), now)
         out = []
-        for kind in ("invalid_flags", "xmas_scan"):
+        for kind in ("http_recon_path", "http_path_sweep"):
             prof, _ = self.profiler.observe(alert(kind, src), now)
             assert prof is not None
+            if bound:
+                self.profiler.observe_bound(alert(kind, src), now)
             out += self.gate.consider(prof, now)
         return out
 
@@ -65,8 +72,10 @@ def test_verified_high_risk_source_is_blocked_with_evidence() -> None:
     assert lab.applied == [(ATTACKER, 600)]
     assert block["event"] == "block" and block["rule"] == "verified_high_risk"
     assert block["identity"] == "verified" and block["threat_score"] == 90.0
-    assert block["scan_counts"] == {"invalid_flags": 1, "xmas_scan": 1}
-    assert [r["type"] for r in block["recent"]] == ["invalid_flags", "xmas_scan"]
+    assert block["connection_score"] == 90.0
+    assert block["connection_evidence"] == {"http_recon_path": 1, "http_path_sweep": 1}
+    assert block["scan_counts"] == {"http_recon_path": 1, "http_path_sweep": 1}
+    assert [r["type"] for r in block["recent"]] == ["http_recon_path", "http_path_sweep"]
     assert block["expires"] == T0 + 600 and block["by"] == "auto" and block["offence"] == 1
     assert lab.gate.blocks(T0 + 100) == [{"ip": ATTACKER, "ttl": 600, "since": T0, "by": "auto",
                                            "offence": 1, "remaining": 500}]  # fmt: skip
@@ -74,31 +83,48 @@ def test_verified_high_risk_source_is_blocked_with_evidence() -> None:
 
 def test_spoofable_source_is_never_blocked_however_bad() -> None:
     lab = Lab()
-    assert lab.attack(verified=False) == []  # high risk, but only pre-handshake probes
+    assert lab.attack(bound=False) == []  # high risk, but no evidence from a real connection
     assert lab.applied == []
 
 
-def test_verification_after_the_alerts_triggers_the_block() -> None:
+def test_forged_scans_then_an_innocent_connection_do_not_block() -> None:
+    """Lab finding: forge scans 'from' X, wait for X to connect normally.
+
+    X's ordinary score is high and its address is verified, but none of the
+    evidence came through X's own connections, so the gate must not act.
+    """
     lab = Lab()
-    lab.attack(verified=False)
+    for kind in ("invalid_flags", "xmas_scan", "fragment_overlap"):  # all forgeable
+        lab.profiler.observe(alert(kind), T0)
     prof = lab.profiler.handshake_verified(ipaddress.ip_address(ATTACKER), T0 + 5)
-    assert prof is not None
-    (block,) = lab.gate.consider(prof, T0 + 5)
-    assert block["event"] == "block"
+    assert prof is not None and prof.reputation == "high" and prof.identity == "verified"
+    assert lab.gate.consider(prof, T0 + 5) == []
+    assert lab.applied == []
     assert lab.profiler.handshake_verified(ipaddress.ip_address(ATTACKER), T0 + 6) is None
+
+
+def test_bound_evidence_decays_like_the_threat_score() -> None:
+    lab = Lab()
+    lab.attack()
+    lab.gate.unblock(ATTACKER, "uid 0")
+    prof = lab.profiler.profiles[ATTACKER]
+    assert prof.bound_score_at_time(T0 + 86400, lab.profiler.half_life) == pytest.approx(45.0)
+    assert lab.gate.consider(prof, T0 + 86400) == []  # a day later: no longer enough
 
 
 def test_medium_risk_is_not_enough() -> None:
     lab = Lab()
     lab.profiler.handshake_verified(ipaddress.ip_address(ATTACKER), T0)
-    prof, _ = lab.profiler.observe(alert("syn_scan"), T0)  # 30
+    prof, _ = lab.profiler.observe(alert("http_path_sweep"), T0)
+    lab.profiler.observe_bound(alert("http_path_sweep"), T0)  # 30: medium
     assert prof is not None and lab.gate.consider(prof, T0) == []
 
 
 def test_already_blocked_source_is_not_blocked_twice() -> None:
     lab = Lab()
     lab.attack()
-    prof, _ = lab.profiler.observe(alert("fin_scan"), T0 + 1)
+    prof, _ = lab.profiler.observe(alert("http_scanner_ua"), T0 + 1)
+    lab.profiler.observe_bound(alert("http_scanner_ua"), T0 + 1)
     assert prof is not None and lab.gate.consider(prof, T0 + 1) == []
     assert len(lab.applied) == 1
 
@@ -182,7 +208,7 @@ def test_alert_only_mode_reports_would_block_once() -> None:
     (would,) = lab.attack()
     assert would["event"] == "would_block" and would["mode"] == "alert_only"
     assert lab.applied == []
-    prof, _ = lab.profiler.observe(alert("fin_scan"), T0 + 10)
+    prof, _ = lab.profiler.observe(alert("http_scanner_ua"), T0 + 10)
     assert prof is not None and lab.gate.consider(prof, T0 + 10) == []  # not repeated
     with pytest.raises(BlockRefused, match="alert_only"):
         lab.gate.manual_block(ATTACKER, 60, "uid 1000", T0, None)

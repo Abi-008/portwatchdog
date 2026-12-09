@@ -8,9 +8,18 @@ blocks only when every one of these holds:
 
   1. mode is `enforce`                (default `alert_only`: it says what it
                                        WOULD block, as `would_block` events)
-  2. reputation is high                (ADR-0017 threat score >= high_score)
+  2. the CONNECTION score is high       (ADR-0017 weights, but counting only
+                                       alerts raised from traffic inside
+                                       kernel-verified TCP connections)
   3. identity is verified              (the source completed a TCP handshake:
                                        its address is real, not spoofed)
+
+Rule 2 is the lab's finding. A verified address is not verified evidence:
+anyone can forge scans "from" host X, push X's ordinary threat score to
+high, and wait for X to connect normally. Counting only alerts whose packets
+arrived inside a connection the kernel accepted from X means the evidence
+itself came from X. Port scans, fragment tricks and UDP DNS probes are never
+connection-bound, so they alert but never block (ADR-0001's accepted miss).
   4. the address is not protected      (allowlist, this host's own addresses,
                                        the default gateway, the DNS servers,
                                        and anything that isn't a unicast host)
@@ -169,6 +178,8 @@ class Gate:
     def _evidence(self, prof: Profile, now: float) -> dict[str, Any]:
         return {
             "threat_score": round(prof.score_at_time(now, self.half_life), 1),
+            "connection_score": round(prof.bound_score_at_time(now, self.half_life), 1),
+            "connection_evidence": dict(prof.bound_counts),
             "reputation": prof.reputation,
             "identity": prof.identity,
             "verified_at": prof.verified_at,
@@ -187,9 +198,9 @@ class Gate:
         ip = prof.ip
         if ip in self.active and self.active[ip].expires > now:
             return []
-        score = prof.score_at_time(now, self.half_life)
-        if score < self.high_score or prof.identity != "verified":
-            return []  # rules 2 and 3: high risk AND a proven address
+        bound = prof.bound_score_at_time(now, self.half_life)
+        if bound < self.high_score or prof.identity != "verified":
+            return []  # rules 2 and 3: unforgeable evidence AND a proven address
         addr = ipaddress.ip_address(ip)
         why = self.protection(addr)
         if why is not None:
