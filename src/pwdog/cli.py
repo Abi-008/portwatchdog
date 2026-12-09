@@ -33,7 +33,15 @@ from pwdog.config_manager import DEFAULT_PATH
 
 DEV_PATH = Path("config/config.json")
 CTL_COMMANDS = {"status", "top", "profile", "blocks", "block", "unblock", "reload", "resume", "ping"}  # fmt: skip  # noqa: E501
+OTHER_COMMANDS = {"logs", "profiles", "notify", "run"}
 USAGE = __doc__.split("\n\n")[1]
+NO_ACCESS = (
+    "pwdog: permission denied: {path}\n"
+    "The service's config, logs and socket are readable only by root and the "
+    "'pwdog' group.\n"
+    "If `make install-service` just added you to that group, log out and back "
+    "in once.\nUntil then: sg pwdog -c 'pwdog {cmd}'   (or: sudo pwdog {cmd})"
+)
 
 
 def find_config(explicit: str | None = None, env: dict[str, str] | None = None) -> Path:
@@ -82,6 +90,22 @@ def main(argv: list[str] | None = None) -> int:
     if rest[0] in ("--version", "version"):
         print(f"pwdog {__version__}")
         return 0
+    if rest[0] not in CTL_COMMANDS | OTHER_COMMANDS:
+        # Before resolving the config: a typo shouldn't depend on file access.
+        print(f"pwdog: unknown command {rest[0]!r}\n\n{USAGE}", file=sys.stderr)
+        return 2
+    try:
+        return _dispatch(explicit, rest)
+    except PermissionError as exc:
+        # Lab finding (Phase 10): an operator not yet in the pwdog group (a new
+        # group applies only after logging in again) got a raw traceback from
+        # every command. Say what is wrong and how to get access.
+        where = exc.filename or str(DEFAULT_PATH)
+        print(NO_ACCESS.format(path=where, cmd=" ".join(rest)), file=sys.stderr)
+        return 1
+
+
+def _dispatch(explicit: str | None, rest: list[str]) -> int:
     config = find_config(explicit)
     cmd, args = rest[0], rest[1:]
     # Imports are per command: `pwdog status` shouldn't load the sensor.

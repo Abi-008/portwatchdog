@@ -119,3 +119,30 @@ def test_unit_directories_match_the_service_config() -> None:
     assert Path(service_config.SOCKET).parent == Path("/run/pwdog")
     for key in ("LogsDirectoryMode", "RuntimeDirectoryMode", "StateDirectoryMode"):
         assert svc[key] == "0750"  # what the logger and control socket insist on
+
+
+class _Unreadable:
+    """/etc/portwatchdog as seen by a user not (yet) in the pwdog group."""
+
+    def exists(self) -> bool:
+        raise PermissionError(13, "Permission denied", "/etc/portwatchdog/config.json")
+
+    def __str__(self) -> str:
+        return "/etc/portwatchdog/config.json"
+
+
+def test_user_outside_the_pwdog_group_gets_advice_not_a_traceback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Lab finding (Phase 10): right after `make install-service` the operator's
+    new group membership isn't active until they log in again, and every
+    `pwdog` command died with a PermissionError traceback from stat()."""
+    monkeypatch.delenv("PWDOG_CONFIG", raising=False)
+    monkeypatch.setattr(cli, "DEFAULT_PATH", _Unreadable())
+    for argv in (["status"], ["logs", "stats"], ["profiles", "list"]):
+        assert cli.main(argv) == 1
+        err = capsys.readouterr().err
+        assert "Traceback" not in err
+        assert "permission denied: /etc/portwatchdog/config.json" in err
+        assert "log out and back in" in err
+        assert f"sg pwdog -c 'pwdog {' '.join(argv)}'" in err
