@@ -38,7 +38,9 @@ alert. Three problems:
   `source_cooldown` (60 s); alerts held back meanwhile are summed up in one
   "still scanning" pop-up when it ends. Globally, at most `max_per_minute`
   (6), then one "N alerts not shown" pop-up per minute. A rise to **high**
-  reputation bypasses both limits. High severity is `critical` urgency with a
+  reputation bypasses both limits, and the first high-severity alert of each
+  type from a source bypasses the per-source cooldown (still under the
+  global cap); a summary holding back a high-severity alert is critical. High severity is `critical` urgency with a
   sound (`paplay`, or `pw-play` on PipeWire desktops such as Ubuntu 24.04, which
   may not ship `paplay`; the freedesktop warning sound; at most 2 at once).
 - **Text from validated fields only:** alert type through a fixed name table
@@ -60,3 +62,12 @@ alert. Three problems:
   group once the sensor is a system service in Phase 10).
 - Works the same on X11 and Wayland: it uses the session bus, not `DISPLAY`.
 - No pop-ups when nobody is logged in; the logs still have everything.
+
+## Review decision (2026-12-09)
+
+The lab run showed a spoofed `X-Forwarded-For` (high) folded into a
+normal-urgency "still scanning" summary because the source had popped up
+less than 60 s earlier. A new *kind* of serious attack is news even from a
+source already on screen, so the first high-severity alert of each type now
+breaks through the cooldown, and summaries that hold a high-severity alert
+are critical. Repeats of a type already shown still wait.

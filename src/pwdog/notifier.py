@@ -25,7 +25,10 @@ What pops up (rows with category 'scan', newer than when it started):
 * At most `max_per_minute` pop-ups in total; past that, one "N alerts not
   shown" pop-up per minute. A scan storm must not bury the desktop: that is
   itself a way to hide the alert that matters.
-* A rise to high reputation is never held back by the per-source cooldown.
+* A rise to high reputation is never held back by the per-source cooldown,
+  and neither is the first high-severity alert of each type from a source
+  (a port scan followed by a spoofed-header attack shows both). A summary
+  that holds back any high-severity alert is itself urgent.
 
 Pop-up text is built only from fields this project produced and validated:
 the alert type (looked up in a fixed table), the source address (parsed),
@@ -177,6 +180,8 @@ class _Source:
     last_shown: float
     held: int = 0
     held_types: list[str] = field(default_factory=list)
+    held_high: bool = False
+    high_types: set[str] = field(default_factory=set)  # high-severity types already shown
 
 
 class Policy:
@@ -220,12 +225,18 @@ class Policy:
         if popup is None:
             return out
         src = _src(rec.get("src")) or ""
+        kind = type_name(rec.get("type"))
         state = self.sources.get(src)
-        if state is not None and now - state.last_shown < self.cfg.source_cooldown:
+        new_high = severity == "high" and (state is None or kind not in state.high_types)
+        if (
+            state is not None
+            and now - state.last_shown < self.cfg.source_cooldown
+            and not new_high  # a new kind of serious attack is news, cooldown or not
+        ):
             state.held += 1
-            name = type_name(rec.get("type"))
-            if name not in state.held_types and len(state.held_types) < 5:
-                state.held_types.append(name)
+            state.held_high |= severity == "high"
+            if kind not in state.held_types and len(state.held_types) < 5:
+                state.held_types.append(kind)
             return out
         if state is None:
             state = self.sources[src] = _Source(last_shown=now)
@@ -233,6 +244,8 @@ class Policy:
                 self.sources.popitem(last=False)
         self.sources.move_to_end(src)
         state.last_shown = now
+        if severity == "high" and len(state.high_types) < len(TYPE_NAMES):
+            state.high_types.add(kind)
         self._emit(popup, now, out)
         return out
 
@@ -243,8 +256,11 @@ class Policy:
             if state.held and now - state.last_shown >= self.cfg.source_cooldown:
                 kinds = ", ".join(state.held_types)
                 body = f"{state.held} more alert{'s' if state.held != 1 else ''}: {kinds}"
+                urgency = "critical" if state.held_high else "normal"
                 state.held, state.held_types, state.last_shown = 0, [], now
-                self._emit(Popup(safe(f"{src}: still scanning"), safe(body), "normal"), now, out)
+                state.held_high = False
+                popup = Popup(safe(f"{src}: still scanning"), safe(body), urgency)
+                self._emit(popup, now, out)
         if self.suppressed and (self.suppressed_at is None or now - self.suppressed_at >= 60.0):
             n, self.suppressed, self.suppressed_at = self.suppressed, 0, now
             text = f"{n} alert{'s' if n != 1 else ''} not shown (rate limit). See: make logs"

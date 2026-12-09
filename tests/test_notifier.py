@@ -81,6 +81,21 @@ def test_one_popup_per_source_then_a_summary() -> None:
     assert len(pol.feed("scan", alert(src="10.10.10.30"), 2.0)) == 1
 
 
+def test_new_high_severity_type_breaks_through_the_cooldown() -> None:
+    pol = Policy(NotifierConfig(source_cooldown=60, max_per_minute=100))
+    assert len(pol.feed("scan", alert("syn_scan"), 0.0)) == 1
+    (spoof,) = pol.feed("scan", alert("http_spoof_header", severity="high"), 5.0)
+    assert spoof.urgency == "critical" and spoof.summary.startswith("Spoofed client-IP")
+    # The same high type again is held back like any repeat...
+    assert pol.feed("scan", alert("http_spoof_header", severity="high"), 10.0) == []
+    # ...and the summary carrying it is urgent.
+    (summary,) = pol.tick(70.0)
+    assert summary.urgency == "critical" and "Spoofed client-IP header" in summary.body
+    assert pol.feed("scan", alert("fin_scan"), 71.0) == []  # medium repeats still wait
+    (calm,) = pol.tick(140.0)
+    assert calm.urgency == "normal"
+
+
 def test_below_min_severity_and_non_scan_rows_are_ignored() -> None:
     pol = Policy(NotifierConfig(min_severity="high"))
     assert pol.feed("scan", alert(severity="medium"), 0.0) == []
