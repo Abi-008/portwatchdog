@@ -468,10 +468,13 @@ class Profiler:
             events.append(self._change(prof, level, score, why))
         return prof, events
 
-    def handshake_verified(self, src: Addr, wall: float) -> None:
-        """The source completed a TCP handshake: its address is real, not spoofed."""
+    def handshake_verified(self, src: Addr, wall: float) -> Profile | None:
+        """The source completed a TCP handshake: its address is real, not spoofed.
+
+        Returns the profile if this just changed it from unverified to verified.
+        """
         if not self.cfg.enabled:
-            return
+            return None
         ip = str(src)
         prof = self.profiles.get(ip)
         if prof is None:
@@ -482,6 +485,8 @@ class Profiler:
         elif prof.identity != "verified":
             prof.identity, prof.verified_at = "verified", wall
             self.dirty = True
+            return prof
+        return None
 
     def _threshold(self, level: str) -> float:
         return {"low": 0.0, "medium": self.cfg.medium_score, "high": self.cfg.high_score}[level]

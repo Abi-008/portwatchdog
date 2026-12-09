@@ -118,6 +118,7 @@ Two rules that keep the lab safe: **aim scans only at 10.10.10.10**, and
 | `make logs` · `make profiles` | Log summary and chain check · attacker profiles, worst first |
 | `make geoip` | Download the free offline GeoIP databases (monthly) |
 | `make status` | What the running sensor is doing (control socket) |
+| `pwdog.ctl blocks` · `unblock <ip>` · `unblock --all` | Active blocks · lift one · lift all (enforce mode) |
 | `make notify` · `make install-notifier` | Desktop pop-ups in this terminal · start them with every login |
 | `sudo python3 scripts/harness.py run --target 10.10.10.10` | (Kali) Run the scan scenarios |
 | `getcap /usr/local/libexec/pwdog/pwdog-loader` | Show the loader's capabilities |
@@ -689,6 +690,45 @@ profile counts. Add `--json` for the raw answer.
 | `'reload' needs admin rights` | That uid is read-only |
 | `config not reloaded, old one kept: …` | Fix the listed problems in the file and reload again |
 
+## Blocking attackers (enforce mode)
+
+**Why.** By default the sensor only alerts (`"mode": "alert_only"`). In
+enforce mode it also blocks (Phase 9): packets from the attacker are dropped
+in the network card's driver (XDP) before Ubuntu even processes them. To keep
+it from ever being turned against you, it blocks only a source that is both
+**high risk** and **verified** (it completed a real TCP connection, so its
+address can't be faked). It never blocks the allowlist, this machine, your
+default gateway or your DNS servers. Every block expires (10 minutes the
+first time, doubling for repeat offenders, at most a day).
+
+**Steps.** First see what it *would* block: in alert_only mode the logs show
+`would_block` lines (`.venv/bin/python -m pwdog.logs query --type would_block`).
+To switch on blocking, set `"mode": "enforce"` in `config/config.json`
+(allowlist your admin machine first), then, while the sensor runs:
+
+    .venv/bin/python -m pwdog.ctl reload
+    .venv/bin/python -m pwdog.ctl blocks
+
+To undo:
+
+    .venv/bin/python -m pwdog.ctl unblock 10.10.10.20
+    .venv/bin/python -m pwdog.ctl unblock --all
+
+Stopping the sensor (Ctrl+C) also removes every block at once.
+
+**You should see** `blocked 10.10.10.20 for 600s` style lines from `blocks`,
+a "Blocked … for 10 min" pop-up if the notifier runs, and every block with
+its reasons in `logs/blocked_ips.log`. The `started` line lists the
+addresses it will never block under `protected`.
+
+| You see | Fix |
+|---|---|
+| `sensor is in alert_only mode` | Set `"mode": "enforce"` and `ctl reload` |
+| `… is allowlisted: never blocked` / `protected` | Intended: those addresses can't be blocked |
+| `enforcement_paused` in the logs | More than 20 automatic blocks in a minute: check for a false positive, then `ctl resume` |
+| An attacker isn't blocked although it's high risk | It never completed a handshake (identity `unverified`), so its address may be forged: by design it is only alerted on |
+| You blocked yourself | From the pwdog-dev console: `ctl unblock --all`, or stop the sensor |
+
 ## Coming setups
 
 Each lands here as its own section when its phase starts.
@@ -700,6 +740,7 @@ Each lands here as its own section when its phase starts.
 | Environment check | Added 2026-12-08 | `make verify`, `make env-report` |
 | Pull requests | Added 2026-12-08 | Testing a branch, merging |
 | Logs | Added 2026-12-09 | `logs/`, `make logs`, query and verify |
+| Blocking attackers (enforce mode) | Added 2026-12-09 | `mode: enforce`, `ctl blocks/block/unblock`, rollback |
 | Talk to the running sensor | Added 2026-12-09 | `make status`, `pwdog.ctl top/profile/reload`, SIGHUP |
 | Desktop notifications | Added 2026-12-09 | `make notify`, `make install-notifier` |
 | Attacker profiles and GeoIP | Added 2026-12-09 | `make geoip`, `make profiles`, `pwdog.profiles show` |

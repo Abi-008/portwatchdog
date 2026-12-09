@@ -285,3 +285,20 @@ def test_run_once_end_to_end(fake_desktop: Path, tmp_path: Path) -> None:
     summaries = [c[-2] for c in _calls(fake_desktop)]
     assert summaries == ["Xmas scan from 10.10.10.20", "10.10.10.20 is now medium risk"]
     log.close()
+
+
+def test_block_decisions_pop_up_and_bypass_the_rate_cap() -> None:
+    pol = Policy(NotifierConfig(max_per_minute=1))
+    assert len(pol.feed("scan", alert(), 0.0)) == 1  # budget used
+    block = {"event": "block", "src": SRC, "ttl": 600, "by": "auto", "threat_score": 90.0}
+    (p,) = pol.feed("block", block, 1.0)
+    assert p.summary == "Blocked 10.10.10.20 for 10 min" and p.urgency == "critical" and p.sound
+    assert "undo: pwdog.ctl unblock" in p.body
+    would = {"event": "would_block", "src": SRC, "ttl": 3600, "by": "auto"}
+    assert pol.feed("block", would, 2.0) == []  # rate-capped like any normal pop-up
+    pol2 = Policy(NotifierConfig())
+    (w,) = pol2.feed("block", would, 0.0)
+    assert w.summary == "Would block 10.10.10.20 (1 h)" and w.urgency == "normal"
+    for quiet in ({"event": "unblock", "src": SRC}, {"event": "loader_expired", "addr": SRC},
+                  {"event": "block", "src": "<b>x</b>", "ttl": 5}):  # fmt: skip
+        assert pol2.feed("block", quiet, 3.0) == []

@@ -61,7 +61,7 @@ Planned module layout (built phase by phase, not all at once):
 | `systemd/pwdog-notifier.service.in` | systemd user unit for the notifier (`make install-notifier`) | 7 |
 | `scripts/fetch_geoip.sh` | Download DB-IP Lite GeoIP databases (`make geoip`) | 6 |
 | `scripts/dns_listener.py` | Lab DNS server that refuses everything (harness target for AXFR) | 4 |
-| `src/pwdog/gate.py` | Verification-gated enforcement | 9 (pulled ahead) |
+| `src/pwdog/gate.py` | Verification-gated enforcement: rules, protected set, TTL escalation, circuit breaker, evidence | 9 |
 | `scripts/verify_env.sh` | Environment check behind `make verify` | 0 |
 | `scripts/harness.py` | Scan test harness, run from the attacker VM | 2–3 |
 | `scripts/frag_probe.py` | Overlapping-fragment sender for the harness | 3 |
@@ -96,6 +96,10 @@ Each row is a deliberate deviation from the original architecture, with the reas
 | CLI → `portwatchdog_interface` → `subprocess.run(["portwall", "block-ip", ip])` as root | CLI → 0660 Unix socket → fixed JSON command table, executed on the sensor's own thread | No shell or rule strings; malformed input gets an error, never a command | ADR-0019 |
 | Whoever reaches the socket drives the engine | Kernel peer credentials (SO_PEERCRED) map uid to admin / read / refused; refusals logged | The client can't claim to be someone else; read-only users can't change anything | ADR-0019 |
 | Config changes need a restart | `reload` / SIGHUP: validated, live for allowlist/mode/log level, the rest reported as restart-needed | No half-applied settings; a bad file never replaces the good one | ADR-0019 |
+| `portwall.c` blocks any detected IP forever via a Netfilter hook | `gate.py` blocks only verified, high-risk, unprotected sources, via the XDP blocklist, with escalating TTLs | Spoofed scans can't trigger blocks; every block expires; no kernel module | ADR-0020 |
+| No way to see why an IP was blocked, or to undo it except by hand | Evidence on every block; `ctl blocks/unblock/unblock_all`; stopping the sensor lifts all | Explainable and reversible enforcement | ADR-0020 |
+| Auto-block without limits | Circuit breaker: >20 auto-blocks/minute pauses automation; `alert_only` dry-run reports `would_block` | A mass false positive degrades to alerting instead of cutting the host off | ADR-0020 |
+| Gateway and DNS blockable unless the admin listed them | Default gateway and resolvers auto-protected, plus this host and non-unicast addresses | The worst self-inflicted outage can't happen even with an empty allowlist | ADR-0020 |
 | Runs as root | Exactly `CAP_BPF` + `CAP_NET_ADMIN` + `CAP_PERFMON`; no `CAP_NET_RAW` (XDP needs no raw socket) | Least privilege; fixes v1's "requires root" limitation | ADR-0010 |
 | Flat `src/pwdog-tool/` scripts | Installable `src/pwdog/` package (`pip install -e .`) | Importable, testable, versioned; module names kept 1:1 | Phase 0 |
 | No environment checks | `make verify` checks kernel, BTF, NIC driver, toolchain | Those facts decide the XDP toolchain; fail early, not mid-build | Phase 0 |
@@ -352,3 +356,34 @@ Each row is a deliberate deviation from the original architecture, with the reas
   `config_reload` (with who and what changed) go to `tool_logs.log`.
 - **Known limits.** Roles are per uid (a group-based admin set comes with
   the Phase 10 service). Replies wait up to 0.5 s for the main loop.
+
+### Phase 9: enforcement gate (`src/pwdog/gate.py`; XDP blocklist from Phase 1)
+
+- **Purpose.** Turn detection into protection without ever becoming a
+  weapon: drop traffic from sources that have proven both that they are
+  attacking and that their address is real.
+- **Design (ADR-0020).** After each alert (and when a high-risk source
+  completes a handshake) `Gate.consider` checks: mode enforce, reputation
+  high, identity verified, not protected, circuit breaker closed. A block
+  goes to the loader's `block <ip> <ttl>` (ADR-0011) and into the XDP map,
+  where packets from that source are dropped before the stack. TTL 600 s,
+  doubling per repeat offence. `alert_only` logs `would_block` instead.
+  Operator commands via the control socket; block pop-ups via the notifier.
+- **Security notes.** Spoofable sources never blocked; allowlist, own
+  addresses, gateway, resolvers and non-unicast addresses never blocked,
+  manually or automatically; bounded active blocks and offence table;
+  automation pauses on a block storm; every decision logged with evidence;
+  fail open on expiry and on sensor exit.
+- **Tests.** `tests/test_gate.py` (22 cases: the rule, spoofed never
+  blocked, late verification, medium not enough, no double block,
+  protected/allowlisted/non-host addresses, TTL escalation and cap,
+  unblock/unblock_all, expiry, alert_only dry run, circuit breaker and
+  resume, block limit, manual evidence, gateway/DNS discovery); config and
+  notifier cases; 2 kernel tests: a verified attacker is really dropped by
+  XDP and `unblock` restores it; a spoofed-only high-risk source and an
+  allowlisted one are never blocked.
+- **Logging.** `block`, `would_block`, `unblock`, `block_refused`,
+  `enforcement_paused`/`resumed` and the loader's `loader_expired` go to
+  `blocked_ips.log` and `logs.db`.
+- **Known limits.** Blocks and offence counts don't survive a restart (fail
+  open). A scanner that never completes a handshake is never blocked.

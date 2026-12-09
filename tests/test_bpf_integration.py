@@ -23,6 +23,7 @@ import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -503,3 +504,114 @@ def test_sensor_raises_dns_and_http_recon_end_to_end(lab: dict[str, str], tmp_pa
     assert [a["type"] for a in alerts] == ["dns_zone_transfer", "http_scanner_ua"], out + err
     assert alerts[0]["query"] == "lab.local AXFR"
     assert alerts[1]["samples"] == ["nikto"] and alerts[1]["path"] == "/.git/HEAD"
+
+
+def _enforce_sensor(tmp_path: Path, allow: list[str] | None = None) -> tuple[Any, Path]:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    cfg = tmp_path / "config.json"
+    sock = tmp_path / "ctl.sock"
+    cfg.write_text(json.dumps({"version": 1, "interface": "vs0", "mode": "enforce",
+                               "allowlist": allow or [],
+                               "logging": {"dir": str(tmp_path / "logs")},
+                               "control": {"socket": str(sock)},
+                               "enforcement": {"base_ttl": 30}}))  # fmt: skip
+    cfg.chmod(0o644)
+    sensor = subprocess.Popen(
+        ["ip", "netns", "exec", NS_S, sys.executable, "-m", "pwdog.sensor", "--config",
+         str(cfg), "--loader", str(LOADER), "--alerts-only"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )  # fmt: skip
+    time.sleep(1.5)
+    return sensor, sock
+
+
+LISTENER = ("import socket,time;s=socket.socket();s.setsockopt(socket.SOL_SOCKET,"
+            "socket.SO_REUSEADDR,1);s.bind(('0.0.0.0',8080));s.listen(16);"
+            "[s.accept()[0].close() for _ in range(16)]")  # fmt: skip
+
+
+def _connects(timeout: float = 2.0) -> bool:
+    """Can the attacker namespace open a TCP connection to the sensor's 8080?"""
+    res = sh("ip", "netns", "exec", NS_A, sys.executable, "-c",
+             f"import socket;socket.create_connection(('{SENSOR_IP}',8080),"
+             f"timeout={timeout}).close()", check=False)  # fmt: skip
+    return res.returncode == 0
+
+
+def _attack(lab: dict[str, str]) -> None:
+    """invalid flags (high, 60) + an Xmas scan (medium, 30): threat score 90."""
+    send(lab, "0x03", 1)  # SYN+FIN
+    for port in range(2000, 2012):
+        send(lab, "0x29", port)
+
+
+def test_enforce_blocks_a_verified_attacker_and_unblock_restores(
+    lab: dict[str, str], tmp_path: Path
+) -> None:
+    """Phase 9 end to end: handshake (verified) + high-risk scans -> XDP drop -> unblock."""
+    from pwdog.control import request
+
+    server = subprocess.Popen(["ip", "netns", "exec", NS_S, sys.executable, "-c", LISTENER])
+    sensor, sock = _enforce_sensor(tmp_path)
+    try:
+        time.sleep(0.3)
+        assert _connects()  # a real handshake: the attacker's address is now proven
+        time.sleep(0.5)
+        _attack(lab)
+        time.sleep(1.0)
+        (blk,) = request(sock, "blocks")["data"]
+        assert blk["ip"] == ATTACKER_IP and blk["ttl"] == 30 and blk["by"] == "auto"
+        assert not _connects(1.0)  # XDP drops its SYN now
+        assert request(sock, "status")["data"]["loader_stats"] is not None
+        rec = request(sock, "unblock", {"ip": ATTACKER_IP})["data"]
+        assert rec["was_blocked"] is True
+        time.sleep(0.3)
+        assert _connects()  # rollback works
+        assert request(sock, "blocks")["data"] == []
+    finally:
+        sensor.terminate()
+        out, err = sensor.communicate(timeout=10)
+        server.kill()
+        server.wait()
+    records = [json.loads(x) for x in out.splitlines() if x.startswith("{")]
+    (block,) = [r for r in records if r.get("event") == "block"]
+    assert block["rule"] == "verified_high_risk" and block["identity"] == "verified"
+    assert block["threat_score"] >= 70 and block["src"] == ATTACKER_IP
+    assert any(r.get("event") == "unblock" for r in records)
+    logged = (tmp_path / "logs" / "blocked_ips.log").read_text()
+    assert '"event":"block"' in logged and '"event":"unblock"' in logged
+
+
+def test_enforce_never_blocks_spoofable_or_allowlisted_sources(
+    lab: dict[str, str], tmp_path: Path
+) -> None:
+    from pwdog.control import request
+
+    # 1. Crafted probes only, no handshake: high risk but unverified -> no block.
+    sensor, sock = _enforce_sensor(tmp_path / "a")
+    try:
+        _attack(lab)
+        time.sleep(1.0)
+        prof = request(sock, "profile", {"ip": ATTACKER_IP})["data"]
+        assert prof["reputation"] == "high" and prof["identity"] == "unverified"
+        assert request(sock, "blocks")["data"] == []
+    finally:
+        sensor.terminate()
+        sensor.communicate(timeout=10)
+    # 2. Allowlisted: verified and high risk, still never blocked, not even by hand.
+    server = subprocess.Popen(["ip", "netns", "exec", NS_S, sys.executable, "-c", LISTENER])
+    sensor, sock = _enforce_sensor(tmp_path / "b", allow=[f"{ATTACKER_IP}/32"])
+    try:
+        time.sleep(0.3)
+        assert _connects()
+        _attack(lab)
+        time.sleep(1.0)
+        assert request(sock, "blocks")["data"] == []
+        refused = request(sock, "block", {"ip": ATTACKER_IP})
+        assert refused["ok"] is False and "allowlisted" in refused["error"]
+        assert _connects()
+    finally:
+        sensor.terminate()
+        sensor.communicate(timeout=10)
+        server.kill()
+        server.wait()

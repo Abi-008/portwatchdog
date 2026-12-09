@@ -81,7 +81,10 @@ SEVERITY = {
     "dns_any_query": "low",
 }
 NETWORK_EVENTS = {"packet", "fragment", "verified"}
-BLOCK_EVENTS = {"block", "unblock", "loader_expired"}
+BLOCK_EVENTS = {
+    "block", "unblock", "loader_expired", "would_block", "block_refused",
+    "enforcement_paused", "enforcement_resumed",
+}  # fmt: skip
 COMMIT_EVERY = 200  # rows; or once a second via flush()
 
 SCHEMA = """
