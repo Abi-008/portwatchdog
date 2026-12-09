@@ -179,8 +179,10 @@ program, but the verifier load was not run (no root).
 
 ## Re-run after the fixes (PR 12 merged, 16:00)
 
-Abi merged PR 12, ran `git pull`, `sudo make test-bpf` and `make
-install-service`.
+Abi merged PR 12 and reported running `git pull`, `sudo make test-bpf` and
+`make install-service` ("done"). I didn't see the `test-bpf` output, so the
+kernel test result is unconfirmed; the live checks below exercise the same
+code.
 - **Restart:** the service restarted onto the new code. ActiveEnterTimestamp
   16:00:34 is after the new loader (16:00:28) and `/opt/pwdog` (16:00:31)
   were installed. So the install-now-restarts fix works.
