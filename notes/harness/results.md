@@ -1,15 +1,11 @@
-# Harness results: Phase 7 desktop notifier
+# Harness results: Phase 8 control channel
 
 Run 2026-12-09 from pwdog-attacker (Kali, 10.10.10.20) against pwdog-dev
 (10.10.10.10, `ens160`, native XDP), sensor in `alert_only` mode with the
-default config (`make run-log`, fresh `logs/`), notifier started with
-`make notify` in the desktop session (GNOME on Ubuntu 24.04, PipeWire).
-`dbus-monitor "interface='org.freedesktop.Notifications',member='Notify'"`
-recorded every pop-up. Same 19 scenarios and lab services as Phase 4-6.
-Manifest: `run.json`. Scored with `make score`; the harness was driven
-from pwdog-dev over SSH. (The sensor kept running for the service test
-below, so `sensor.jsonl` has a few later alerts outside every scenario
-window; they do not affect the score.)
+default config (`make run-log`), control socket enabled (`run/pwdog.sock`).
+Same 19 scenarios and lab services as Phase 4-7. Manifest: `run.json`.
+Scored with `make score`; the harness was driven from pwdog-dev over SSH.
+`pwdog.ctl` was queried every 30 s throughout the run.
 
 | scenario | expected | sensor raised | result |
 |---|---|---|---|
@@ -35,46 +31,39 @@ window; they do not affect the score.)
 
 19/19 scenarios passed
 
-## Notifier checks
-
-The 19 scenarios produced 57 alerts and 2 reputation changes. They became
-**6 pop-ups** (each Notify call appears twice in the monitor: once from
-notify-send and once relayed by a session proxy, `:1.42`):
-
-| wall (s, -1796789000) | urgency | summary | body |
-|---|---|---|---|
-| 319.3 | normal | Slow scan from 10.10.10.20 | 8 ports (1001, 1002, 1004, 1007, 1008, …) · medium severity · address unverified · threat score 30 |
-| 319.4 | normal | 10.10.10.20 is now medium risk | threat score 30 · address unverified |
-| 397.4 | critical | Tiny-fragment evasion from 10.10.10.20 | 1 port (554) · high severity · address unverified · threat score 90 |
-| 397.5 | critical | 10.10.10.20 is now high risk | threat score 90 · address unverified |
-| 457.5 | normal | 10.10.10.20: still scanning | 50 more alerts: Tiny-fragment evasion, SYN scan, Overlapping-fragment evasion, FIN scan, NULL scan |
-| 517.6 | normal | 10.10.10.20: still scanning | 4 more alerts: Probe for sensitive web paths, Scanner User-Agent, Spoofed client-IP header |
+## Control channel checks
 
 | check | result |
 |---|---|
-| Grouping | First alert per source shown, then one "still scanning" summary per 60 s (`source_cooldown`) listing up to 5 types. 57 alerts in about 160 s gave 4 alert pop-ups |
-| Rate cap | Never more than 4 pop-ups in any 60 s, under `max_per_minute` 6, so no "alert storm" notice was needed |
-| Rise to high | Shown (critical) at 397.5, together with the alert that caused it |
-| Safe text | 0 of 6 pop-ups contain an HTTP path, User-Agent, header value or `reason` text: only type names, port numbers, severity, identity and score |
-| Urgency | Every high-severity pop-up and the rise to high carry urgency byte 2 (critical); all others byte 1 (normal) |
-| Sound | `paplay` is not installed on Ubuntu 24.04 (PipeWire); `pw-play` and `/usr/share/sounds/freedesktop/stereo/dialog-warning.oga` are. Lab fix below; afterwards `pw-play dialog-warning.oga` was seen running on a critical pop-up |
-| Restart | Notifier stopped and restarted on the same `logs.db`: 0 new Notify calls (it starts after the newest row; `--from-start` replays on request) |
-| systemd user service | `make install-notifier`: `active (running)` as `pwdog-notifier.service` under `app.slice`. A Kali `hping3 -S -F` raised `invalid_flags` and the service showed "Impossible TCP flags from 10.10.10.20 / 1 port (81) · high severity · address verified · threat score 100" (critical, with sound); the SYN scan right after was grouped into "still scanning: 4 more alerts: SYN scan" 60 s later. `make uninstall-notifier`: `inactive`, unit `not-found`, unit file and wants-link removed, no process left |
-| No desktop | `DBUS_SESSION_BUS_ADDRESS` unset, `XDG_RUNTIME_DIR=/nonexistent`: logs "no desktop session bus; printing alerts here instead", then prints JSON lines (`{"notify": ..., "body": ..., "urgency": ...}`) |
+| Live queries during the run | `ctl status` / `ctl top` every 30 s answered throughout; alerts rose 0 → 1 (slow_scan, medium, score 30) → 12 (high, 100) → 36 → 54 (verified) → 57; packets to 51050, flows 7719 |
+| `ctl profile 10.10.10.20` | Matches `attacker_profiles.json` field by field (alerts, scan_counts, reputation, identity, peak_score, ports, ttls, windows, geo, first_seen); `make profiles` agrees: high, 100.0, 57 alerts, verified |
+| Permissions | Socket `srw-rw----` (0660), `run/` `drwxr-x---` (0750) |
+| Hostile input (raw socket) | not JSON → "not JSON"; `[1,2,3]` → "request must be a JSON object"; unknown cmd → "unknown command; known: ping, profile, reload, status, top"; extra key `exec` → "unknown field(s): exec"; `top` n = `"10; rm -rf /"` or 10**9 → "bad n: n must be an integer 1-100"; `profile` ip = `"1.2.3.4; reboot"` → "bad ip: … does not appear to be an IPv4 or IPv6 address". The sensor kept running after every one |
+| Same connection after garbage | Garbage line, then a valid ping on the same connection: ping answered |
+| Oversized request | 10 KB line → "request too long", connection closed (by design) |
+| Connection limit | 20 parallel connections: 16 pong, 4 refused (`max_clients` 16); `status` showed "control refusals 8" across tests and `tool_logs.log` has `control_refused` / "too many clients" |
+| Live reload | allowlist edit → "applied ['allowlist']; needs restart: nothing"; `flow_table` edit → "applied nothing; needs restart: ['flow_table']"; `SIGHUP` → `config_reload` by "SIGHUP", applied allowlist |
+| Bad config reload | `0.0.0.0/0` allowlist + `max_flows` -5 → "config not reloaded, old one kept: …" listing both problems, exit 1, audited `config_reload ok false`; `status` still works. Config restored and reloaded afterwards |
+| Detection after the abuse | Kali `hping3 -S -F -p 82` raised a new `invalid_flags` alert (57 → 58) |
+| kill -9 | Leaves a stale `run/pwdog.sock`; `ctl ping` → "no sensor is running (nothing answers on run/pwdog.sock)", exit 2. Restarting the sensor replaced the stale socket: `control_listening`, ping answered, new XDP prog id 348 |
+| Second sensor | (fixed code) exits 2 with "another sensor is already answering on run/pwdog.sock"; the loader never starts, XDP prog id stays 348, the first sensor still answers |
+| Clean stop | SIGINT: `stopped` event, `run/pwdog.sock` removed, XDP detached |
 
-## Lab finding fixed
+## Lab findings fixed
 
-**No sound on the target platform.** The notifier looked only for
-`paplay`, which comes from `pulseaudio-utils`. Ubuntu 24.04 Desktop runs
-PipeWire and ships `pw-play` (`pipewire-bin`) but not `paplay`, so the
-high-severity sound was silently off. It now uses the first of `paplay`,
-`pw-play`. Test: `test_pipewire_desktop_without_paplay_uses_pw_play`.
+**A second sensor reached the privileged loader before the duplicate
+check.** The control socket was claimed after the loader started, so a
+second `make run` first tried to attach XDP and died with "XDP attach …
+Device or resource busy (need CAP_NET_ADMIN)", a misleading message. The
+first sensor was unharmed, but a second privileged process should never
+start for a request that is going to be refused. The socket is now claimed
+before the loader starts, and closed again if the loader fails (commit
+aa10ab5). Test: `test_duplicate_sensor_stops_before_starting_the_loader`.
 
-## Observation (not changed)
-
-A high-severity alert that arrives inside a source's 60 s cooldown (here
-the spoofed `X-Forwarded-For`) is folded into the next "still scanning"
-summary at normal urgency, without sound. This is the cooldown working as
-designed (the source was already shown as high risk at 397.5), but a new
-high-severity *type* could reasonably break through the cooldown. Left as a
-decision for Phase 7 review.
+**`pwdog-ctl` could not reach the sensor when config.json was broken.**
+`ctl` loaded the full config only to find the socket path, so a bad value
+anywhere (here `max_flows` -5) made it fail before connecting, exactly
+when an operator needs `ctl reload` to see the sensor's own error. It now
+falls back to the raw `control.socket` value (or the default) and warns
+(commit 8698d2f). Test:
+`test_cli_reaches_the_sensor_even_when_the_config_file_is_broken`.

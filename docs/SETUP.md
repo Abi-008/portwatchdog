@@ -117,6 +117,7 @@ Two rules that keep the lab safe: **aim scans only at 10.10.10.10**, and
 | `make run-log` · `make score` | Sensor with alerts saved · score a harness run |
 | `make logs` · `make profiles` | Log summary and chain check · attacker profiles, worst first |
 | `make geoip` | Download the free offline GeoIP databases (monthly) |
+| `make status` | What the running sensor is doing (control socket) |
 | `make notify` · `make install-notifier` | Desktop pop-ups in this terminal · start them with every login |
 | `sudo python3 scripts/harness.py run --target 10.10.10.10` | (Kali) Run the scan scenarios |
 | `getcap /usr/local/libexec/pwdog/pwdog-loader` | Show the loader's capabilities |
@@ -659,6 +660,35 @@ not old ones. Check the service with
 | `sound off (no paplay/pw-play, or … missing)` | `sudo apt install pipewire-bin sound-theme-freedesktop` (or `pulseaudio-utils`), or set `"sound": false` |
 | No pop-ups but no errors | The sensor must write to the same `logs/` (run both from the repo folder); check Do Not Disturb is off |
 
+## Talk to the running sensor
+
+**Why.** While the sensor runs you can ask it questions, or make it re-read
+its config, without stopping it (Phase 8). It listens on a socket file,
+`run/pwdog.sock` in the repo folder, that only your user can open. It is
+not a network port: nothing outside pwdog-dev can reach it.
+
+**Steps.** With `make run` going in one terminal, in another (same folder):
+
+    make status
+    .venv/bin/python -m pwdog.ctl top
+    .venv/bin/python -m pwdog.ctl profile 10.10.10.20
+    .venv/bin/python -m pwdog.ctl reload
+
+After editing `config/config.json` you can also reload with
+`kill -HUP <sensor pid>`. The allowlist, `mode` and `log_level` take effect
+at once; anything else is listed as "needs restart".
+
+**You should see** `PortWatchdog 0.1.0  up …` with packet, flow, alert and
+profile counts. Add `--json` for the raw answer.
+
+| You see | Fix |
+|---|---|
+| `no sensor is running (nothing answers on run/pwdog.sock)` | Start `make run`, from the repo folder |
+| `pwdog: control socket: another sensor is already answering` | One sensor is already running; stop it first (Ctrl+C) |
+| `not authorised` | Another user: add their uid to `control.read_uids` (or `admin_uids`) and reload |
+| `'reload' needs admin rights` | That uid is read-only |
+| `config not reloaded, old one kept: …` | Fix the listed problems in the file and reload again |
+
 ## Coming setups
 
 Each lands here as its own section when its phase starts.
@@ -670,6 +700,7 @@ Each lands here as its own section when its phase starts.
 | Environment check | Added 2026-12-08 | `make verify`, `make env-report` |
 | Pull requests | Added 2026-12-08 | Testing a branch, merging |
 | Logs | Added 2026-12-09 | `logs/`, `make logs`, query and verify |
+| Talk to the running sensor | Added 2026-12-09 | `make status`, `pwdog.ctl top/profile/reload`, SIGHUP |
 | Desktop notifications | Added 2026-12-09 | `make notify`, `make install-notifier` |
 | Attacker profiles and GeoIP | Added 2026-12-09 | `make geoip`, `make profiles`, `pwdog.profiles show` |
 | Scan harness | Added 2026-12-08, Phase 3/4 scenarios 2026-12-09 | Nineteen scenarios from Kali, DNS listener, `make run-log`, `make score`, hands-off runs over SSH |
