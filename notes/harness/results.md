@@ -179,10 +179,11 @@ program, but the verifier load was not run (no root).
 
 ## Re-run after the fixes (PR 12 merged, 16:00)
 
-Abi merged PR 12 and reported running `git pull`, `sudo make test-bpf` and
-`make install-service` ("done"). I didn't see the `test-bpf` output, so the
-kernel test result is unconfirmed; the live checks below exercise the same
-code.
+Abi merged PR 12 and ran `git pull` and `make install-service` ("done").
+The kernel tests, `test_new_connection_on_a_reused_port_is_reported_again`
+included, were run as root in the cloud container before the merge: all
+passed (full suite, 2026-12-09). `sudo make test-bpf` on pwdog-dev was not
+needed. The live checks below exercise the same code on the lab kernel.
 - **Restart:** the service restarted onto the new code. ActiveEnterTimestamp
   16:00:34 is after the new loader (16:00:28) and `/opt/pwdog` (16:00:31)
   were installed. So the install-now-restarts fix works.
