@@ -55,6 +55,8 @@ Planned module layout (built phase by phase, not all at once):
 | `src/pwdog/logs.py` | Read-only log query tool (`tail`, `query`, `stats`, `verify`) | 5 |
 | `src/pwdog/profiler.py` | Attacker profiles: decaying threat score, reputation, identity, offline GeoIP, passive OS hint | 6 |
 | `src/pwdog/profiles.py` | Read-only profile viewer (`list`, `show`) | 6 |
+| `src/pwdog/control.py` | Control socket server and client: peer-credential roles, validated JSON commands | 8 |
+| `src/pwdog/ctl.py` | CLI for the running sensor (`status`, `top`, `profile`, `reload`) | 8 |
 | `src/pwdog/notifier.py` | Desktop pop-ups from `logs.db`, rate-limited, safe text | 7 |
 | `systemd/pwdog-notifier.service.in` | systemd user unit for the notifier (`make install-notifier`) | 7 |
 | `scripts/fetch_geoip.sh` | Download DB-IP Lite GeoIP databases (`make geoip`) | 6 |
@@ -91,6 +93,9 @@ Each row is a deliberate deviation from the original architecture, with the reas
 | Unbounded `attacker_profiles.json`, rewritten in place | Capped store, lowest-score eviction, atomic 0640 writes, strict load, corrupt file set aside | Floods can't evict the real attacker or fill memory; a crash can't leave half a file | ADR-0017 |
 | Root engine finds the GUI user, sets DISPLAY/XDG_RUNTIME_DIR, runs notify-send as them | Notifier runs as the desktop user (systemd user service), reads logs.db read-only | No privileged process inside a user session; a stuck desktop can't slow detection; works on Wayland | ADR-0018 |
 | One pop-up per alert, alert text as given | Per-source cooldown with summaries, global cap, high reputation always shown; text from validated fields only, escaped | Scan storms can't bury the important pop-up; attacker strings can't inject markup or links | ADR-0018 |
+| CLI → `portwatchdog_interface` → `subprocess.run(["portwall", "block-ip", ip])` as root | CLI → 0660 Unix socket → fixed JSON command table, executed on the sensor's own thread | No shell or rule strings; malformed input gets an error, never a command | ADR-0019 |
+| Whoever reaches the socket drives the engine | Kernel peer credentials (SO_PEERCRED) map uid to admin / read / refused; refusals logged | The client can't claim to be someone else; read-only users can't change anything | ADR-0019 |
+| Config changes need a restart | `reload` / SIGHUP: validated, live for allowlist/mode/log level, the rest reported as restart-needed | No half-applied settings; a bad file never replaces the good one | ADR-0019 |
 | Runs as root | Exactly `CAP_BPF` + `CAP_NET_ADMIN` + `CAP_PERFMON`; no `CAP_NET_RAW` (XDP needs no raw socket) | Least privilege; fixes v1's "requires root" limitation | ADR-0010 |
 | Flat `src/pwdog-tool/` scripts | Installable `src/pwdog/` package (`pip install -e .`) | Importable, testable, versioned; module names kept 1:1 | Phase 0 |
 | No environment checks | `make verify` checks kernel, BTF, NIC driver, toolchain | Those facts decide the XDP toolchain; fail early, not mid-build | Phase 0 |
@@ -321,3 +326,29 @@ Each row is a deliberate deviation from the original architecture, with the reas
   It writes nothing to the sensor's logs.
 - **Known limits.** About a second of delay. Needs read access to `logs/`;
   no pop-ups with nobody logged in (the logs still have everything).
+
+### Phase 8: control channel (`src/pwdog/control.py`, `src/pwdog/ctl.py`)
+
+- **Purpose.** Let an operator ask the running sensor what it is doing and
+  change it without a restart: `status`, `top`, `profile`, `reload` now;
+  `block`/`unblock` in Phase 9.
+- **Design (ADR-0019).** `ControlServer` listens on a 0660 Unix socket in a
+  0750 directory. Its thread accepts, reads `SO_PEERCRED`, assigns a role,
+  parses one JSON line against the command table and queues the request;
+  the sensor loop runs `serve_pending()` between events and answers.
+  `Live` holds the reloadable settings. `pwdog.ctl` is the client
+  (`make status`).
+- **Security notes.** Unix socket only; kernel-attested identity; strict
+  per-command validation; no shell; bounded clients, sizes, queue and time;
+  stale-socket handling that never deletes a non-socket; fails closed on an
+  unsafe directory or a second sensor. Refusals and denials are logged.
+- **Tests.** `tests/test_control.py` (36 cases: protocol validation and
+  rejections, round trip, permissions, garbage and oversized input, answer
+  timeout, client limit, stale/live/non-socket paths, unsafe directory,
+  long path, another uid refused by permissions and by peer credentials,
+  read-only role denied `reload`, reload semantics, CLI). Kernel end-to-end
+  test queries `status`, `top`, `profile` and `reload` on a live sensor.
+- **Logging.** `control_listening`, `control_refused`, `control_denied`,
+  `config_reload` (with who and what changed) go to `tool_logs.log`.
+- **Known limits.** Roles are per uid (a group-based admin set comes with
+  the Phase 10 service). Replies wait up to 0.5 s for the main loop.

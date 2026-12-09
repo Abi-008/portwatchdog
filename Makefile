@@ -16,7 +16,7 @@ LOADER_CFLAGS := -O2 -g -Wall -Wextra -Werror -D_FORTIFY_SOURCE=2 -fstack-protec
                  -fPIE -pie -Wl,-z,relro,-z,now
 
 .DEFAULT_GOAL := help
-.PHONY: help venv install test lint verify env-report bpf install-loader run run-log score logs profiles geoip notify install-notifier uninstall-notifier test-bpf clean
+.PHONY: help venv install test lint verify env-report bpf install-loader run run-log score logs profiles status geoip notify install-notifier uninstall-notifier test-bpf clean
 
 help:  ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-11s %s\n", $$1, $$2}'
@@ -78,6 +78,9 @@ run-log:  ## Run the sensor, alerts only, also saved to notes/harness/sensor.jso
 
 profiles:  ## Attacker profiles, highest threat score first (logs/attacker_profiles.json)
 	$(VPY) -m pwdog.profiles list
+
+status:  ## Ask the running sensor what it is doing (control socket); also: pwdog.ctl top/profile/reload
+	$(VPY) -m pwdog.ctl status
 
 geoip:  ## Download the free DB-IP Lite GeoIP databases into geoip/ (no sudo)
 	scripts/fetch_geoip.sh geoip

@@ -230,3 +230,6 @@ logs/
 
 # Offline GeoIP databases (Phase 6): downloaded by `make geoip`, CC BY 4.0
 geoip/
+
+# Control socket directory (Phase 8)
+run/

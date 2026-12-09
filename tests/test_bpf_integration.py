@@ -315,8 +315,10 @@ def test_outbound_connection_is_reported_as_local(loader: Loader) -> None:
 def test_sensor_raises_xmas_scan_alert_end_to_end(lab: dict[str, str], tmp_path: Path) -> None:
     """The whole pipeline: crafted Xmas probes -> XDP -> loader -> sensor -> alert."""
     cfg = tmp_path / "config.json"
+    sock = tmp_path / "run" / "pwdog.sock"
     cfg.write_text(json.dumps({"version": 1, "interface": "vs0",
-                               "logging": {"dir": str(tmp_path / "logs")}}))
+                               "logging": {"dir": str(tmp_path / "logs")},
+                               "control": {"socket": str(sock)}}))
     cfg.chmod(0o644)
     sensor = subprocess.Popen(
         [sys.executable, "-m", "pwdog.sensor", "--config", str(cfg),
@@ -328,6 +330,17 @@ def test_sensor_raises_xmas_scan_alert_end_to_end(lab: dict[str, str], tmp_path:
         for port in range(1000, 1012):
             send(lab, "0x29", port)
         time.sleep(1.0)
+        # Phase 8: ask the running sensor over its control socket.
+        from pwdog.control import request
+
+        status = request(sock, "status")["data"]
+        assert status["alerts"] == 1 and status["alert_types"] == {"xmas_scan": 1}
+        assert status["interface"] == "vs0" and status["profiles"] == 1
+        (top,) = request(sock, "top", {"n": 5})["data"]
+        assert top["ip"] == ATTACKER_IP and top["reputation"] == "medium"
+        prof = request(sock, "profile", {"ip": ATTACKER_IP})["data"]
+        assert prof["scan_counts"] == {"xmas_scan": 1}
+        assert request(sock, "reload")["data"] == {"applied": [], "restart_needed": []}
     finally:
         sensor.terminate()
         out, err = sensor.communicate(timeout=10)
@@ -355,7 +368,10 @@ def test_sensor_raises_xmas_scan_alert_end_to_end(lab: dict[str, str], tmp_path:
     db = sqlite3.connect(tmp_path / "logs" / "logs.db")
     rows = db.execute("SELECT type, severity FROM events WHERE category = 'scan'").fetchall()
     assert rows == [("xmas_scan", "medium"), ("reputation_change", "medium")]
-    assert {r[0] for r in db.execute("SELECT type FROM events")} >= {"started", "stopped"}
+    assert {r[0] for r in db.execute("SELECT type FROM events")} >= {
+        "started", "stopped", "control_listening", "config_reload",
+    }  # fmt: skip
+    assert not sock.exists()  # removed at shutdown
     assert verify_chain(db)[0]
     scans = (tmp_path / "logs" / "detected_scans.log").read_text().splitlines()
     assert [json.loads(line).get("type", "reputation") for line in scans] == [
@@ -372,7 +388,8 @@ def test_sensor_sees_through_fragment_evasion_end_to_end(
     whose second piece overlaps the first: fragment_overlap."""
     cfg = tmp_path / "config.json"
     cfg.write_text(json.dumps({"version": 1, "interface": "vs0",
-                               "logging": {"dir": str(tmp_path / "logs")}}))
+                               "logging": {"dir": str(tmp_path / "logs")},
+                               "control": {"socket": str(tmp_path / "ctl.sock")}}))
     cfg.chmod(0o644)
     sensor = subprocess.Popen(
         [sys.executable, "-m", "pwdog.sensor", "--config", str(cfg),
@@ -463,7 +480,8 @@ def test_sensor_raises_dns_and_http_recon_end_to_end(lab: dict[str, str], tmp_pa
     """Runs inside the sensor namespace so 10.199.0.10 is a local address."""
     cfg = tmp_path / "config.json"
     cfg.write_text(json.dumps({"version": 1, "interface": "vs0",
-                               "logging": {"dir": str(tmp_path / "logs")}}))
+                               "logging": {"dir": str(tmp_path / "logs")},
+                               "control": {"socket": str(tmp_path / "ctl.sock")}}))
     cfg.chmod(0o644)
     sensor = subprocess.Popen(
         ["ip", "netns", "exec", NS_S, sys.executable, "-m", "pwdog.sensor", "--config",

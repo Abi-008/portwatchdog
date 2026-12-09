@@ -4,7 +4,9 @@ Pipeline: config -> loader (XDP + tracepoint) -> flow table -> detectors ->
 JSONL on stdout. Detectors: signature (Phase 2), slow scan and fragment
 evasion (Phase 3), DNS/HTTP application recon (Phase 4). Every alert updates
 its source's profile (Phase 6), whose threat score and reputation ride along
-on the alert. Enforcement (gate, Phase 9) plugs in here later.
+on the alert. The CLI queries the running sensor over a Unix socket (Phase 8,
+`pwdog.control`); SIGHUP or `reload` re-reads the config. Enforcement (gate,
+Phase 9) plugs in here later.
 This process holds no capabilities; only the loader it starts does, briefly.
 """
 
@@ -23,8 +25,10 @@ import time
 from pathlib import Path
 from types import FrameType
 
+from pwdog import __version__
 from pwdog.app_detector import AppDetector
 from pwdog.config_manager import DEFAULT_PATH, Config, ConfigError, ConfigManager
+from pwdog.control import ControlError, ControlServer, Request
 from pwdog.flow_table import ACK, FIN, PSH, RST, SYN, URG, Addr, FlowTable, Packet
 from pwdog.fragment_detector import FragmentDetector
 from pwdog.ingest import (
@@ -153,13 +157,42 @@ def run(config_path: Path, loader_path: Path, packets: bool = True) -> int:
         return 2
     _event_log.prune()
     try:
-        return _run(cfg, loader_path, packets)
+        return _run(cfg, loader_path, packets, manager)
     finally:
         _event_log.close()
         _event_log = None
 
 
-def _run(cfg: Config, loader_path: Path, packets: bool) -> int:
+# Sections a reload can apply to the running sensor. Everything else is read
+# once at start (it sizes tables or attaches programs) and needs a restart.
+LIVE_SECTIONS = ("allowlist", "mode", "log_level")
+SECTIONS = ("interface", "mode", "allowlist", "flow_table", "log_level", "detection",
+            "logging", "profiler", "notifier", "control")  # fmt: skip
+
+
+class Live:
+    """The settings a reload may change while the sensor runs."""
+
+    def __init__(self, cfg: Config) -> None:
+        self.cfg = cfg
+
+    def reload(self, manager: ConfigManager) -> dict[str, object]:
+        problems = manager.reload()
+        if problems:
+            raise ValueError("config not reloaded, old one kept: " + "; ".join(problems))
+        new = manager.get_config()
+        changed = [s for s in SECTIONS if getattr(new, s) != getattr(self.cfg, s)]
+        applied = [s for s in changed if s in LIVE_SECTIONS]
+        restart = [s for s in changed if s not in LIVE_SECTIONS]
+        # Only the live sections are taken over; the rest of the running
+        # sensor keeps the settings it started with until a restart.
+        self.cfg = dataclasses.replace(
+            self.cfg, **{s: getattr(new, s) for s in applied}
+        )
+        return {"applied": applied, "restart_needed": restart}
+
+
+def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) -> int:
     local = local_addresses(cfg.interface)
     table = FlowTable(cfg.flow_table, is_local=lambda a: a in local)
     detectors = Detectors(cfg, table)
@@ -176,9 +209,11 @@ def _run(cfg: Config, loader_path: Path, packets: bool) -> int:
         record = alert.as_dict()
         # Alerts still fire for allowlisted sources; the allowlist only ever
         # stops enforcement (ADR-0001).
-        allowlisted = src in cfg.allowlist
+        allowlisted = src in live.cfg.allowlist
         wall = time.time()
         record["allowlisted"] = allowlisted
+        counts["alerts"] += 1
+        alert_types[alert.type] = alert_types.get(alert.type, 0) + 1
         record["wall"] = round(wall, 3)  # for cross-VM scoring
         prof, changes = profiler.observe(alert, wall, allowlisted)
         if prof is not None:
@@ -189,14 +224,33 @@ def _run(cfg: Config, loader_path: Path, packets: bool) -> int:
         for change in changes:
             emit(change | {"wall": record["wall"]})
 
+    live = Live(cfg)
+    started_wall, started_mono = time.time(), time.monotonic()
+    counts = {"packets": 0, "alerts": 0}
+    alert_types: dict[str, int] = {}
+    loader_stats: dict[str, object] = {}
     stop = False
+    reload_requested = False
 
     def on_signal(signum: int, frame: FrameType | None) -> None:
-        nonlocal stop
-        stop = True
+        nonlocal stop, reload_requested
+        if signum == signal.SIGHUP:
+            reload_requested = True  # handled in the loop, not inside the signal handler
+        else:
+            stop = True
 
     signal.signal(signal.SIGINT, on_signal)
     signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGHUP, on_signal)
+
+    def do_reload(who: str) -> dict[str, object]:
+        try:
+            result = live.reload(manager)
+        except ValueError as exc:
+            emit({"event": "config_reload", "by": who, "ok": False, "error": str(exc)})
+            raise
+        emit({"event": "config_reload", "by": who, "ok": True, **result})
+        return result
 
     try:
         app = cfg.detection.app
@@ -225,6 +279,76 @@ def _run(cfg: Config, loader_path: Path, packets: bool) -> int:
     )
     for warning in warnings:
         emit({"event": "profiler_warning", "message": warning})
+
+    def handle(req: Request) -> object:
+        now = time.time()
+        if req.cmd == "ping":
+            return {"pong": True, "version": __version__}
+        if req.cmd == "status":
+            loader.request_stats()  # the answer arrives as an event; next status shows it
+            return {
+                "version": __version__,
+                "uptime": round(time.monotonic() - started_mono, 1),
+                "started": round(started_wall, 3),
+                "interface": live.cfg.interface,
+                "xdp_mode": loader.mode,
+                "mode": live.cfg.mode,
+                "local": sorted(str(a) for a in local),
+                "packets": counts["packets"],
+                "alerts": counts["alerts"],
+                "alert_types": dict(sorted(alert_types.items())),
+                "flows": len(table),
+                "profiles": len(profiler.profiles),
+                "high_risk": sum(p.reputation == "high" for p in profiler.profiles.values()),
+                "geoip": geoip.source,
+                "log_errors": _event_log.counters.errors if _event_log else 0,
+                "control_refused": control.refused if control else 0,
+                "loader_stats": loader_stats,
+            }
+        if req.cmd == "profile":
+            prof = profiler.profiles.get(req.args["ip"])
+            if prof is None:
+                raise LookupError(f"no profile for {req.args['ip']}")
+            return prof.as_dict(now, profiler.half_life)
+        if req.cmd == "top":
+            ranked = sorted(
+                profiler.profiles.values(),
+                key=lambda p: p.score_at_time(now, profiler.half_life),
+                reverse=True,
+            )[: req.args.get("n", 10)]
+            return [
+                {
+                    "ip": p.ip,
+                    "threat_score": round(p.score_at_time(now, profiler.half_life), 1),
+                    "reputation": p.reputation,
+                    "identity": p.identity,
+                    "alerts": p.alerts,
+                    "last_seen": p.last_seen,
+                    "types": sorted(p.scan_counts),
+                }
+                for p in ranked
+            ]
+        if req.cmd == "reload":
+            return do_reload(f"uid {req.peer.uid} pid {req.peer.pid}")
+        raise ValueError(f"unhandled command {req.cmd}")
+
+    control: ControlServer | None = None
+    if cfg.control.enabled:
+        try:
+            control = ControlServer(
+                Path(cfg.control.socket),
+                admin_uids=cfg.control.admin_uids,
+                read_uids=cfg.control.read_uids,
+                max_clients=cfg.control.max_clients,
+                audit=emit,
+            )
+        except (ControlError, OSError) as exc:
+            # Fail closed, like the log: an unanswerable or hijackable control
+            # socket is a configuration error, not something to run without.
+            print(f"pwdog: control socket: {exc}", file=sys.stderr)
+            loader.close()
+            return 2
+        emit({"event": "control_listening", "socket": str(control.path)})
     last_expire = last_slow_expire = last_prune = last_save = time.monotonic()
     with loader:
         try:
@@ -232,6 +356,7 @@ def _run(cfg: Config, loader_path: Path, packets: bool) -> int:
                 if stop:
                     break
                 if isinstance(ev, PacketEvent):
+                    counts["packets"] += 1
                     for alert in detectors.probe(ev.packet, ev.ts, ev.ttl, ev.window):
                         emit_alert(alert, ev.packet.src)
                     if not packets:
@@ -298,12 +423,23 @@ def _run(cfg: Config, loader_path: Path, packets: bool) -> int:
                         continue
                     table.mark_local(ev.peer, ev.pport, ev.local, ev.lport, ev.ts)
                 elif isinstance(ev, ControlEvent):
+                    if ev.kind == "stats":
+                        loader_stats.clear()
+                        loader_stats.update({k: v for k, v in ev.data.items() if k != "kind"})
                     emit(
                         {
                             "event": f"loader_{ev.kind}",
                             **{k: v for k, v in ev.data.items() if k != "kind"},
                         }
                     )
+                if control is not None:
+                    control.serve_pending(handle)
+                if reload_requested:
+                    reload_requested = False
+                    try:
+                        do_reload("SIGHUP")
+                    except ValueError:
+                        pass  # reported by do_reload; the old config stays
                 now = time.monotonic()
                 if now - last_expire >= 1.0:
                     table.expire(now)
@@ -326,9 +462,13 @@ def _run(cfg: Config, loader_path: Path, packets: bool) -> int:
             if not stop:  # Ctrl+C reaches the loader too; its exit is expected then
                 print(f"pwdog: {exc}", file=sys.stderr)
                 save_profiles(profiler)
+                if control is not None:
+                    control.close()
                 return 1
     save_profiles(profiler)
     geoip.close()
+    if control is not None:
+        control.close()
     emit(
         {
             "event": "stopped",

@@ -80,5 +80,12 @@
     "poll_ms": 1000,
     "sound": true,
     "sound_file": "/usr/share/sounds/freedesktop/stereo/dialog-warning.oga"
+  },
+  "control": {
+    "enabled": true,
+    "socket": "run/pwdog.sock",
+    "admin_uids": [],
+    "read_uids": [],
+    "max_clients": 16
   }
 }

@@ -193,6 +193,17 @@ class ProfilerConfig:
     geoip_asn_db: str = ""
 
 
+@dataclass(frozen=True)
+class ControlConfig:
+    """Phase 8, ADR-0019: the Unix socket the CLI talks to."""
+
+    enabled: bool = True
+    socket: str = "run/pwdog.sock"  # relative to the working directory, like logging.dir
+    admin_uids: tuple[int, ...] = ()  # besides root and the sensor's own uid
+    read_uids: tuple[int, ...] = ()
+    max_clients: int = 16
+
+
 # notifier: name -> (default, minimum, maximum)   (Phase 7, ADR-0018)
 NOTIFIER_LIMITS: dict[str, tuple[int, int, int]] = {
     "source_cooldown": (60, 1, 86400),
@@ -229,6 +240,7 @@ class Config:
     logging: LoggingConfig = LoggingConfig()
     profiler: ProfilerConfig = ProfilerConfig()
     notifier: NotifierConfig = NotifierConfig()
+    control: ControlConfig = ControlConfig()
 
     @property
     def enforcing(self) -> bool:
@@ -272,7 +284,7 @@ def parse_config(text: str) -> Config:
     problems: list[str] = []
     known = {
         "version", "interface", "mode", "allowlist", "flow_table", "log_level", "detection",
-        "logging", "profiler", "notifier",
+        "logging", "profiler", "notifier", "control",
     }  # fmt: skip
     for key in sorted(set(raw) - known):
         problems.append(f"unknown key {key!r}")  # catches typos like "allow_list"
@@ -341,6 +353,7 @@ def parse_config(text: str) -> Config:
     logging_cfg = _parse_logging(raw.get("logging", {}), problems)
     profiler = _parse_profiler(raw.get("profiler", {}), problems)
     notifier = _parse_notifier(raw.get("notifier", {}), problems)
+    control = _parse_control(raw.get("control", {}), problems)
 
     if problems:
         raise ConfigError(problems)
@@ -355,6 +368,7 @@ def parse_config(text: str) -> Config:
         logging=logging_cfg,
         profiler=profiler,
         notifier=notifier,
+        control=control,
     )
 
 
@@ -389,6 +403,38 @@ def _parse_profiler(raw: Any, problems: list[str]) -> ProfilerConfig:
         problems.append("profiler.medium_score must be below profiler.high_score")
         return ProfilerConfig()
     return ProfilerConfig(**values)
+
+
+def _parse_control(raw: Any, problems: list[str]) -> ControlConfig:
+    if not isinstance(raw, dict):
+        problems.append("'control' must be an object")
+        return ControlConfig()
+    before = len(problems)
+    for key in sorted(set(raw) - {"enabled", "socket", "admin_uids", "read_uids", "max_clients"}):
+        problems.append(f"unknown key 'control.{key}'")
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        problems.append(f"'control.enabled' must be true or false, got {enabled!r}")
+    path = raw.get("socket", ControlConfig.socket)
+    if not isinstance(path, str) or not path or len(path) > 100 or "\0" in path:
+        problems.append(f"'control.socket' must be a path of at most 100 bytes, got {path!r}")
+    uids: dict[str, tuple[int, ...]] = {}
+    for key in ("admin_uids", "read_uids"):
+        value = raw.get(key, [])
+        if (
+            not isinstance(value, list)
+            or len(value) > 64
+            or not all(_is_int(u) and 0 <= u < 2**32 - 1 for u in value)
+        ):
+            problems.append(f"'control.{key}' must be a list of uids, got {value!r}")
+        else:
+            uids[key] = tuple(value)
+    clients = raw.get("max_clients", 16)
+    if not _is_int(clients) or not 1 <= clients <= 256:
+        problems.append(f"'control.max_clients' must be between 1 and 256, got {clients!r}")
+    if len(problems) != before:
+        return ControlConfig()
+    return ControlConfig(enabled=enabled, socket=path, max_clients=clients, **uids)
 
 
 def _parse_notifier(raw: Any, problems: list[str]) -> NotifierConfig:
