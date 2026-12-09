@@ -193,6 +193,28 @@ class ProfilerConfig:
     geoip_asn_db: str = ""
 
 
+# notifier: name -> (default, minimum, maximum)   (Phase 7, ADR-0018)
+NOTIFIER_LIMITS: dict[str, tuple[int, int, int]] = {
+    "source_cooldown": (60, 1, 86400),
+    "max_per_minute": (6, 1, 120),
+    "expire_ms": (10000, 0, 120000),
+    "poll_ms": (1000, 100, 60000),
+}
+SEVERITIES = ("low", "medium", "high")
+
+
+@dataclass(frozen=True)
+class NotifierConfig:
+    enabled: bool = True
+    min_severity: str = "medium"  # alerts below this never pop up (reputation changes do)
+    source_cooldown: int = 60  # seconds between alert pop-ups for one source
+    max_per_minute: int = 6  # all pop-ups together
+    expire_ms: int = 10000
+    poll_ms: int = 1000
+    sound: bool = True  # high severity only
+    sound_file: str = "/usr/share/sounds/freedesktop/stereo/dialog-warning.oga"
+
+
 @dataclass(frozen=True)
 class Config:
     """One validated, immutable configuration snapshot."""
@@ -206,6 +228,7 @@ class Config:
     detection: DetectionConfig = DetectionConfig()
     logging: LoggingConfig = LoggingConfig()
     profiler: ProfilerConfig = ProfilerConfig()
+    notifier: NotifierConfig = NotifierConfig()
 
     @property
     def enforcing(self) -> bool:
@@ -249,7 +272,7 @@ def parse_config(text: str) -> Config:
     problems: list[str] = []
     known = {
         "version", "interface", "mode", "allowlist", "flow_table", "log_level", "detection",
-        "logging", "profiler",
+        "logging", "profiler", "notifier",
     }  # fmt: skip
     for key in sorted(set(raw) - known):
         problems.append(f"unknown key {key!r}")  # catches typos like "allow_list"
@@ -317,6 +340,7 @@ def parse_config(text: str) -> Config:
     detection = _parse_detection(raw.get("detection", {}), problems)
     logging_cfg = _parse_logging(raw.get("logging", {}), problems)
     profiler = _parse_profiler(raw.get("profiler", {}), problems)
+    notifier = _parse_notifier(raw.get("notifier", {}), problems)
 
     if problems:
         raise ConfigError(problems)
@@ -330,6 +354,7 @@ def parse_config(text: str) -> Config:
         detection=detection,
         logging=logging_cfg,
         profiler=profiler,
+        notifier=notifier,
     )
 
 
@@ -364,6 +389,46 @@ def _parse_profiler(raw: Any, problems: list[str]) -> ProfilerConfig:
         problems.append("profiler.medium_score must be below profiler.high_score")
         return ProfilerConfig()
     return ProfilerConfig(**values)
+
+
+def _parse_notifier(raw: Any, problems: list[str]) -> NotifierConfig:
+    if not isinstance(raw, dict):
+        problems.append("'notifier' must be an object")
+        return NotifierConfig()
+    before = len(problems)
+    extra = {"enabled", "sound", "min_severity", "sound_file"}
+    for key in sorted(set(raw) - set(NOTIFIER_LIMITS) - extra):
+        problems.append(f"unknown key 'notifier.{key}'")
+    values: dict[str, Any] = {}
+    for key in ("enabled", "sound"):
+        value = raw.get(key, True)
+        if not isinstance(value, bool):
+            problems.append(f"'notifier.{key}' must be true or false, got {value!r}")
+        values[key] = value
+    severity = raw.get("min_severity", "medium")
+    if severity not in SEVERITIES:
+        problems.append(f"'notifier.min_severity' must be one of {SEVERITIES}, got {severity!r}")
+    values["min_severity"] = severity
+    sound_file = raw.get("sound_file", NotifierConfig.sound_file)
+    if (
+        not isinstance(sound_file, str)
+        or not sound_file
+        or len(sound_file) > 4096
+        or "\0" in sound_file
+    ):
+        problems.append(f"'notifier.sound_file' must be a path, got {sound_file!r}")
+    values["sound_file"] = sound_file
+    for key, (default, lo, hi) in NOTIFIER_LIMITS.items():
+        value = raw.get(key, default)
+        if not _is_int(value):
+            problems.append(f"'notifier.{key}' must be an integer, got {value!r}")
+        elif not lo <= value <= hi:
+            problems.append(f"'notifier.{key}' must be between {lo} and {hi}, got {value}")
+        else:
+            values[key] = value
+    if len(problems) != before:
+        return NotifierConfig()
+    return NotifierConfig(**values)
 
 
 def _parse_logging(raw: Any, problems: list[str]) -> LoggingConfig:

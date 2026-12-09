@@ -117,6 +117,7 @@ Two rules that keep the lab safe: **aim scans only at 10.10.10.10**, and
 | `make run-log` · `make score` | Sensor with alerts saved · score a harness run |
 | `make logs` · `make profiles` | Log summary and chain check · attacker profiles, worst first |
 | `make geoip` | Download the free offline GeoIP databases (monthly) |
+| `make notify` · `make install-notifier` | Desktop pop-ups in this terminal · start them with every login |
 | `sudo python3 scripts/harness.py run --target 10.10.10.10` | (Kali) Run the scan scenarios |
 | `getcap /usr/local/libexec/pwdog/pwdog-loader` | Show the loader's capabilities |
 
@@ -624,6 +625,40 @@ The profiles live in `logs/attacker_profiles.json`.
 | `profile store unreadable …; moved to …corrupt-…` | The file was damaged; it was kept for inspection and a fresh one started |
 | `no profile store at logs/attacker_profiles.json` | No alerts yet, or run from the repo folder |
 
+## Desktop notifications
+
+**Why.** So you see an attack while it happens, without watching a terminal
+(Phase 7). A small notifier runs as you, inside your desktop session, and
+pops up new alerts from `logs/logs.db`. High-severity ones are urgent and
+play a warning sound. Repeats from one attacker are grouped ("still
+scanning") and there are at most 6 pop-ups a minute, so a scan storm can't
+flood the screen.
+
+**Steps.** Try it in a terminal on pwdog-dev's desktop (not over SSH),
+from the repo folder, while the sensor runs in another terminal:
+
+    make notify
+
+To have it start by itself whenever you log in (no sudo):
+
+    make install-notifier
+
+To remove that again: `make uninstall-notifier`. Settings are under
+`"notifier"` in `config/config.json` (`min_severity`, `source_cooldown`,
+`max_per_minute`, `sound`).
+
+**You should see** `pwdog-notifier: watching logs/logs.db`, then a pop-up
+such as "SYN scan from 10.10.10.20" when Kali scans. Only new alerts pop up,
+not old ones. Check the service with
+`systemctl --user status pwdog-notifier`.
+
+| You see | Fix |
+|---|---|
+| `no desktop session bus; printing alerts here` | You're over SSH or not in the desktop session: run it from a terminal on the desktop, or use `make install-notifier` |
+| `no notify-send` | `sudo apt install libnotify-bin` |
+| `sound off (no paplay/pw-play, or … missing)` | `sudo apt install pipewire-bin sound-theme-freedesktop` (or `pulseaudio-utils`), or set `"sound": false` |
+| No pop-ups but no errors | The sensor must write to the same `logs/` (run both from the repo folder); check Do Not Disturb is off |
+
 ## Coming setups
 
 Each lands here as its own section when its phase starts.
@@ -635,6 +670,7 @@ Each lands here as its own section when its phase starts.
 | Environment check | Added 2026-12-08 | `make verify`, `make env-report` |
 | Pull requests | Added 2026-12-08 | Testing a branch, merging |
 | Logs | Added 2026-12-09 | `logs/`, `make logs`, query and verify |
+| Desktop notifications | Added 2026-12-09 | `make notify`, `make install-notifier` |
 | Attacker profiles and GeoIP | Added 2026-12-09 | `make geoip`, `make profiles`, `pwdog.profiles show` |
 | Scan harness | Added 2026-12-08, Phase 3/4 scenarios 2026-12-09 | Nineteen scenarios from Kali, DNS listener, `make run-log`, `make score`, hands-off runs over SSH |
 | Build and run the sensor | Added 2026-12-08 | `make bpf`, `make install-loader` (capabilities instead of root), `make run`, `make test-bpf` |

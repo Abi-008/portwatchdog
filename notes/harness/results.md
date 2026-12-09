@@ -1,13 +1,15 @@
-# Harness results: Phase 6 attacker profiler
+# Harness results: Phase 7 desktop notifier
 
 Run 2026-12-09 from pwdog-attacker (Kali, 10.10.10.20) against pwdog-dev
 (10.10.10.10, `ens160`, native XDP), sensor in `alert_only` mode with the
-default config, `make run-log` from the repo root with an empty `logs/`
-(no `attacker_profiles.json`). GeoIP: DB-IP Lite City + ASN, 2026-12
-editions, fetched with `make geoip`. Same 19 scenarios and lab services as
-Phase 4/5. Manifest: `run.json`. Scored with `make score`; the harness was
-driven from pwdog-dev over SSH. This is run 2, after the two lab fixes
-below; run 1 also scored 19/19.
+default config (`make run-log`, fresh `logs/`), notifier started with
+`make notify` in the desktop session (GNOME on Ubuntu 24.04, PipeWire).
+`dbus-monitor "interface='org.freedesktop.Notifications',member='Notify'"`
+recorded every pop-up. Same 19 scenarios and lab services as Phase 4-6.
+Manifest: `run.json`. Scored with `make score`; the harness was driven
+from pwdog-dev over SSH. (The sensor kept running for the service test
+below, so `sensor.jsonl` has a few later alerts outside every scenario
+window; they do not affect the score.)
 
 | scenario | expected | sensor raised | result |
 |---|---|---|---|
@@ -33,32 +35,46 @@ below; run 1 also scored 19/19.
 
 19/19 scenarios passed
 
-## Profiler checks (on this run's real data)
+## Notifier checks
+
+The 19 scenarios produced 57 alerts and 2 reputation changes. They became
+**6 pop-ups** (each Notify call appears twice in the monitor: once from
+notify-send and once relayed by a session proxy, `:1.42`):
+
+| wall (s, -1796789000) | urgency | summary | body |
+|---|---|---|---|
+| 319.3 | normal | Slow scan from 10.10.10.20 | 8 ports (1001, 1002, 1004, 1007, 1008, …) · medium severity · address unverified · threat score 30 |
+| 319.4 | normal | 10.10.10.20 is now medium risk | threat score 30 · address unverified |
+| 397.4 | critical | Tiny-fragment evasion from 10.10.10.20 | 1 port (554) · high severity · address unverified · threat score 90 |
+| 397.5 | critical | 10.10.10.20 is now high risk | threat score 90 · address unverified |
+| 457.5 | normal | 10.10.10.20: still scanning | 50 more alerts: Tiny-fragment evasion, SYN scan, Overlapping-fragment evasion, FIN scan, NULL scan |
+| 517.6 | normal | 10.10.10.20: still scanning | 4 more alerts: Probe for sensitive web paths, Scanner User-Agent, Spoofed client-IP header |
 
 | check | result |
 |---|---|
-| GeoIP lookups | 8.8.8.8: US, Mountain View, California, AS15169 Google LLC. 1.1.1.1: AU, Sydney, New South Wales, AS13335 Cloudflare. 10.10.10.20: `{"scope": "private"}`, no location invented. No warnings |
-| `started` record | `"profiles": 0`, `"geoip": "DBIP-City-Lite 2026-12-01 + DBIP-ASN-Lite (compat=GeoLite2-ASN) 2026-12-01"` |
-| Profile count | 1 (10.10.10.20), 0 evictions |
-| Reputation | `high`, threat score 100.0 (capped), peak 100.0 |
-| scan_counts | Identical to the per-type alert counts in `sensor.jsonl`: 57 alerts, 17 types. `scans` keeps the newest 50 (`history`) |
-| Reputation events | 2: low to medium on `slow_scan` (30.0, first of its kind), medium to high on `tiny_fragment` (90.0). No demotions during the run |
-| Identity | `verified` at the `dns_axfr` scenario: `dig AXFR` runs over TCP, the first completed handshake from Kali. (The `connect` scan hits closed ports 101-400, so it completes none; `dirb`, `nikto` and `benign` add more later.) 9981 `verified` events in the run |
-| Geo | `{"scope": "private"}` |
-| os_hint | initial TTL 64, 0 hops, "Linux, macOS or BSD", confidence low; tool hint "crafted packets: TTL varies per probe (a real stack uses one)": 24 distinct TTLs from 37 to 64 (nmap's raw probes randomise TTL, Kali's own stack sends 64). Windows seen: 512, 1024 (crafted), 64240 (Linux stack) |
-| Store file | `logs/attacker_profiles.json` 0640 in a 0750 `logs/` |
-| Restart | Sensor restarted on the same store: `started` reports `"profiles": 1`; `profiles show` gives the same 57 alerts, high, verified, 100.0 |
+| Grouping | First alert per source shown, then one "still scanning" summary per 60 s (`source_cooldown`) listing up to 5 types. 57 alerts in about 160 s gave 4 alert pop-ups |
+| Rate cap | Never more than 4 pop-ups in any 60 s, under `max_per_minute` 6, so no "alert storm" notice was needed |
+| Rise to high | Shown (critical) at 397.5, together with the alert that caused it |
+| Safe text | 0 of 6 pop-ups contain an HTTP path, User-Agent, header value or `reason` text: only type names, port numbers, severity, identity and score |
+| Urgency | Every high-severity pop-up and the rise to high carry urgency byte 2 (critical); all others byte 1 (normal) |
+| Sound | `paplay` is not installed on Ubuntu 24.04 (PipeWire); `pw-play` and `/usr/share/sounds/freedesktop/stereo/dialog-warning.oga` are. Lab fix below; afterwards `pw-play dialog-warning.oga` was seen running on a critical pop-up |
+| Restart | Notifier stopped and restarted on the same `logs.db`: 0 new Notify calls (it starts after the newest row; `--from-start` replays on request) |
+| systemd user service | `make install-notifier`: `active (running)` as `pwdog-notifier.service` under `app.slice`. A Kali `hping3 -S -F` raised `invalid_flags` and the service showed "Impossible TCP flags from 10.10.10.20 / 1 port (81) · high severity · address verified · threat score 100" (critical, with sound); the SYN scan right after was grouped into "still scanning: 4 more alerts: SYN scan" 60 s later. `make uninstall-notifier`: `inactive`, unit `not-found`, unit file and wants-link removed, no process left |
+| No desktop | `DBUS_SESSION_BUS_ADDRESS` unset, `XDG_RUNTIME_DIR=/nonexistent`: logs "no desktop session bus; printing alerts here instead", then prints JSON lines (`{"notify": ..., "body": ..., "urgency": ...}`) |
 
-## Lab findings fixed (run 1)
+## Lab finding fixed
 
-1. **Reputation flapped on a threshold.** `slow_scan` scores 15 x 2 (first
-   of its kind) = 30, exactly `medium_score`. On the next save cycle decay
-   had taken it to 29.9997, and run 1 logged `medium -> low`, "score
-   decayed", `threat_score` 30.0, with no timestamp. Fix: hysteresis, so a
-   level drops only 10% below its threshold (27 / 63), and decay events
-   carry `wall`. Run 2 shows no demotion. Test
-   `test_score_on_a_threshold_does_not_flap`.
-2. **GeoIP provenance named only the ASN database**, so city and country
-   were credited to it. It now names both (see `started` above).
+**No sound on the target platform.** The notifier looked only for
+`paplay`, which comes from `pulseaudio-utils`. Ubuntu 24.04 Desktop runs
+PipeWire and ships `pw-play` (`pipewire-bin`) but not `paplay`, so the
+high-severity sound was silently off. It now uses the first of `paplay`,
+`pw-play`. Test: `test_pipewire_desktop_without_paplay_uses_pw_play`.
 
-Details: ADR-0017, "Lab findings".
+## Observation (not changed)
+
+A high-severity alert that arrives inside a source's 60 s cooldown (here
+the spoofed `X-Forwarded-For`) is folded into the next "still scanning"
+summary at normal urgency, without sound. This is the cooldown working as
+designed (the source was already shown as high risk at 397.5), but a new
+high-severity *type* could reasonably break through the cooldown. Left as a
+decision for Phase 7 review.
