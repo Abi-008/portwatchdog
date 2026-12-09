@@ -252,6 +252,27 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
         emit({"event": "config_reload", "by": who, "ok": True, **result})
         return result
 
+    # Claim the control socket before starting the loader. It is the cheap,
+    # unprivileged check that another sensor is already running; done second
+    # (as first written), a duplicate sensor started the capability-holding
+    # loader against the live interface and was stopped only by the kernel
+    # refusing a second XDP attach (EBUSY), with a misleading error.
+    control: ControlServer | None = None
+    if cfg.control.enabled:
+        try:
+            control = ControlServer(
+                Path(cfg.control.socket),
+                admin_uids=cfg.control.admin_uids,
+                read_uids=cfg.control.read_uids,
+                max_clients=cfg.control.max_clients,
+                audit=emit,
+            )
+        except (ControlError, OSError) as exc:
+            # Fail closed, like the log: an unanswerable or hijackable control
+            # socket is a configuration error, not something to run without.
+            print(f"pwdog: control socket: {exc}", file=sys.stderr)
+            return 2
+
     try:
         app = cfg.detection.app
         loader = Loader(
@@ -264,6 +285,8 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
         )
     except IngestError as exc:
         print(f"pwdog: {exc}", file=sys.stderr)
+        if control is not None:
+            control.close()  # don't leave a socket nobody answers
         return 1
 
     emit(
@@ -332,22 +355,7 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
             return do_reload(f"uid {req.peer.uid} pid {req.peer.pid}")
         raise ValueError(f"unhandled command {req.cmd}")
 
-    control: ControlServer | None = None
-    if cfg.control.enabled:
-        try:
-            control = ControlServer(
-                Path(cfg.control.socket),
-                admin_uids=cfg.control.admin_uids,
-                read_uids=cfg.control.read_uids,
-                max_clients=cfg.control.max_clients,
-                audit=emit,
-            )
-        except (ControlError, OSError) as exc:
-            # Fail closed, like the log: an unanswerable or hijackable control
-            # socket is a configuration error, not something to run without.
-            print(f"pwdog: control socket: {exc}", file=sys.stderr)
-            loader.close()
-            return 2
+    if control is not None:
         emit({"event": "control_listening", "socket": str(control.path)})
     last_expire = last_slow_expire = last_prune = last_save = time.monotonic()
     with loader:

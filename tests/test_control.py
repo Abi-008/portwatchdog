@@ -319,3 +319,28 @@ def test_cli_against_a_server(server: ControlServer, capsys) -> None:
 def test_cli_without_a_sensor(tmp_path: Path, capsys) -> None:
     assert ctl.main(["--socket", str(tmp_path / "none.sock"), "status"]) == 2
     assert "no sensor is running" in capsys.readouterr().err
+
+
+def test_duplicate_sensor_stops_before_starting_the_loader(tmp_path: Path) -> None:
+    """Lab, Phase 8: a second `make run` started the capability-holding loader
+    against the live interface first, and was stopped only by the kernel's
+    XDP EBUSY. The socket claim must come first, so the loader never runs."""
+    from pwdog import sensor
+
+    sock = tmp_path / "run" / "pwdog.sock"
+    live = ControlServer(sock)  # "the sensor that is already running"
+    ran = tmp_path / "loader-ran"
+    fake_loader = tmp_path / "pwdog-loader"
+    fake_loader.write_text(f"#!/bin/sh\ntouch {ran}\nsleep 5\n")
+    fake_loader.chmod(0o755)
+    cfg = json.loads(Path("config/config.json").read_text())
+    cfg["control"]["socket"] = str(sock)
+    cfg["logging"]["dir"] = str(tmp_path / "logs")
+    cfg["profiler"]["enabled"] = False
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(json.dumps(cfg))
+    try:
+        assert sensor.run(cfg_path, fake_loader) == 2
+    finally:
+        live.close()
+    assert not ran.exists()  # the privileged helper was never started
