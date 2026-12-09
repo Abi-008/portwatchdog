@@ -126,7 +126,7 @@ sequenceDiagram
     participant L as pwdog-loader
     participant K as kernel
     S->>P: start with ambient CAP_BPF, CAP_NET_ADMIN, CAP_PERFMON<br/>NoNewPrivileges, strict sandbox
-    P->>L: exec (inherits the 3 caps; not a gain, so NNP allows it)
+    P->>L: exec (inherits the 3 caps, not a gain, so NNP allows it)
     L->>K: load + attach XDP and tracepoint
     L->>L: drop ALL capabilities, set no_new_privs
     L-->>P: ready
