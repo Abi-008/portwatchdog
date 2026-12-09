@@ -23,7 +23,7 @@ Pick 3-4.
 - Ran the sensor with **zero Linux capabilities in steady state**:
   - a hardened systemd service (non-root user, ambient capabilities
     under NoNewPrivileges, seccomp filter, `systemd-analyze security`
-    1.8);
+    1.3);
   - a C loader that drops all privileges after attaching the XDP
     program;
   - no network for the service at all: no IP sockets (seccomp) and every
@@ -157,7 +157,7 @@ The full table, with reasons and ADR links, is in [ARCHITECTURE.md](../ARCHITECT
 - 0 ring-buffer drops over 106k packets of lab traffic. 0.1-0.2 % CPU, 35 MB RSS.
 - Privileges: 3 capabilities for under 1 s at start-up (0.8-0.9 s
   measured), then 0. `systemd-analyze
-  security` 1.8.
+  security` 1.3 (1.8 before the network lockdown).
 - 455 tests (30 kernel), 23 ADRs, about 6k lines of Python and 1.1k of C.
 
 ## Known limits (say them before you're asked)

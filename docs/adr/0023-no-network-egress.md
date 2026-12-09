@@ -109,3 +109,12 @@ touches what the sensor observes, only what it can send.
   the address is found, XDP attaches, a scan is detected, and status
   reports the sandbox.
 - Needs a reinstall (`make install-service`) to take effect.
+
+## Lab result (pwdog-dev, 2026-12-09)
+
+`make check-sandbox` passed (each layer blocked on its own). The running
+service reported `ip_sockets_refused: true` and found its addresses
+(10.10.10.10 and its fe80:: address) without an IP socket. All capability
+sets were 0. `systemd-analyze security` went from 1.8 to 1.3. The core
+regression passed 19/19 against the service, with 0 false positives and 0
+stray alerts. Details: `notes/harness/results-adr0023.md`.

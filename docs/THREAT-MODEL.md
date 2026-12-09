@@ -114,7 +114,7 @@ access.
   - The sandbox has `ProtectSystem=strict`, a syscall filter,
     W^X, and no network at all: no IP sockets and every IP packet
     dropped (ADR-0023). `systemd-analyze security` scores it
-    1.8 (OK).
+    1.3 (OK; 1.8 before ADR-0023).
   - Code (`/opt/pwdog`) and config (`/etc/portwatchdog`) are root-owned,
     so the service can't change them.
 - **Residual:** CAP_NET_ADMIN is broad: routes, firewall rules,
