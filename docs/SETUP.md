@@ -656,7 +656,7 @@ not old ones. Check the service with
 |---|---|
 | `no desktop session bus; printing alerts here` | You're over SSH or not in the desktop session: run it from a terminal on the desktop, or use `make install-notifier` |
 | `no notify-send` | `sudo apt install libnotify-bin` |
-| `sound off (paplay or … missing)` | `sudo apt install pulseaudio-utils sound-theme-freedesktop`, or set `"sound": false` |
+| `sound off (no paplay/pw-play, or … missing)` | `sudo apt install pipewire-bin sound-theme-freedesktop` (or `pulseaudio-utils`), or set `"sound": false` |
 | No pop-ups but no errors | The sensor must write to the same `logs/` (run both from the repo folder); check Do Not Disturb is off |
 
 ## Coming setups

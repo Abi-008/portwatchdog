@@ -264,14 +264,29 @@ def session_bus_available(env: dict[str, str] | None = None) -> bool:
     return bool(runtime) and os.path.exists(os.path.join(runtime, "bus"))
 
 
+# Sound players, first found wins. Both take the file as their only argument.
+# paplay comes with PulseAudio (pulseaudio-utils); Ubuntu 24.04 and other
+# PipeWire desktops ship pw-play instead and may not have paplay at all, in
+# which case sound was silently off on the very platform this targets.
+SOUND_PLAYERS = ("paplay", "pw-play")
+
+
+def find_player() -> str | None:
+    for name in SOUND_PLAYERS:
+        if path := shutil.which(name):
+            return path
+    return None
+
+
 class Desktop:
-    """Shows pop-ups with notify-send (argv list, no shell) and plays a sound with paplay."""
+    """Shows pop-ups with notify-send (argv list, no shell) and plays a sound
+    with paplay or pw-play."""
 
     def __init__(self, cfg: NotifierConfig, log: Callable[[str], None]) -> None:
         self.cfg = cfg
         self.log = log
         self.notify_send = shutil.which("notify-send")
-        self.paplay = shutil.which("paplay") if cfg.sound else None
+        self.player = find_player() if cfg.sound else None
         self.sound_file = cfg.sound_file if cfg.sound and os.path.isfile(cfg.sound_file) else None
         self.console = not (self.notify_send and session_bus_available())
         self.failures = 0
@@ -279,8 +294,8 @@ class Desktop:
         if self.console:
             why = "no notify-send" if not self.notify_send else "no desktop session bus"
             log(f"pwdog-notifier: {why}; printing alerts here instead of popping them up")
-        elif cfg.sound and not (self.paplay and self.sound_file):
-            log(f"pwdog-notifier: sound off (paplay or {cfg.sound_file} missing)")
+        elif cfg.sound and not (self.player and self.sound_file):
+            log(f"pwdog-notifier: sound off (no paplay/pw-play, or {cfg.sound_file} missing)")
 
     def show(self, popup: Popup) -> None:
         if self.console:
@@ -306,12 +321,12 @@ class Desktop:
             if self.failures == 1:
                 self.log(f"pwdog-notifier: notify-send failed ({exc}); will keep trying")
             return
-        if popup.sound and self.paplay and self.sound_file:
+        if popup.sound and self.player and self.sound_file:
             self._players = [p for p in self._players if p.poll() is None]
             if len(self._players) < 2:  # never stack up sounds
                 self._players.append(
                     subprocess.Popen(  # noqa: S603
-                        [self.paplay, self.sound_file],
+                        [self.player, self.sound_file],
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                     )

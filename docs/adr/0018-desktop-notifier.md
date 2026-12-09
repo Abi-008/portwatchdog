@@ -39,7 +39,8 @@ alert. Three problems:
   "still scanning" pop-up when it ends. Globally, at most `max_per_minute`
   (6), then one "N alerts not shown" pop-up per minute. A rise to **high**
   reputation bypasses both limits. High severity is `critical` urgency with a
-  sound (`paplay`, the freedesktop warning sound; at most 2 at once).
+  sound (`paplay`, or `pw-play` on PipeWire desktops such as Ubuntu 24.04, which
+  may not ship `paplay`; the freedesktop warning sound; at most 2 at once).
 - **Text from validated fields only:** alert type through a fixed name table
   (unknown types reduced to `[a-z0-9_]`), the source address re-parsed,
   integers, severity, score, identity. Never `reason`, paths, User-Agents or

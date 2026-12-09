@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -197,6 +198,32 @@ def test_desktop_calls_notify_send_with_safe_argv(fake_desktop: Path, tmp_path: 
         "--expire-time=10000", "--", "--help", "-x body",
     ]  # fmt: skip
     assert any(c[0].endswith("paplay") and c[1] == str(sound) for c in calls)
+
+
+def test_pipewire_desktop_without_paplay_uses_pw_play(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lab, Phase 7: Ubuntu 24.04 has pw-play but no paplay; sound must still work."""
+    bindir = tmp_path / "only"
+    bindir.mkdir()
+    calls = tmp_path / "calls.jsonl"
+    for name in ("notify-send", "pw-play"):
+        script = bindir / name
+        script.write_text(
+            f"#!{sys.executable}\nimport json, sys\n"
+            f"open({str(calls)!r}, 'a').write(json.dumps(sys.argv) + '\\n')\n"
+        )
+        script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", str(bindir))  # nothing else: no system paplay can win
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus")
+    sound = tmp_path / "beep.oga"
+    sound.write_bytes(b"x")
+    d = Desktop(NotifierConfig(sound_file=str(sound)), log=lambda m: None)
+    assert d.player is not None and d.player.endswith("pw-play")
+    d.show(Popup("Port scan", "body", "critical", sound=True))
+    for p in d._players:
+        p.wait(5)
+    assert any(c[0].endswith("pw-play") and c[1] == str(sound) for c in _calls(calls))
 
 
 def test_no_session_bus_falls_back_to_stdout(
