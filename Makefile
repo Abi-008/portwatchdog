@@ -16,7 +16,7 @@ LOADER_CFLAGS := -O2 -g -Wall -Wextra -Werror -D_FORTIFY_SOURCE=2 -fstack-protec
                  -fPIE -pie -Wl,-z,relro,-z,now
 
 .DEFAULT_GOAL := help
-.PHONY: help venv install test lint verify env-report bpf install-loader run run-log score logs profiles geoip test-bpf clean
+.PHONY: help venv install test lint verify env-report bpf install-loader run run-log score logs profiles geoip notify install-notifier uninstall-notifier test-bpf clean
 
 help:  ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-11s %s\n", $$1, $$2}'
@@ -82,6 +82,23 @@ profiles:  ## Attacker profiles, highest threat score first (logs/attacker_profi
 geoip:  ## Download the free DB-IP Lite GeoIP databases into geoip/ (no sudo)
 	scripts/fetch_geoip.sh geoip
 	$(VPY) -c "import maxminddb; [print(p, maxminddb.open_database(p).metadata().database_type) for p in ('geoip/dbip-city-lite.mmdb', 'geoip/dbip-asn-lite.mmdb')]"
+
+notify:  ## Desktop pop-ups for new alerts, in this terminal's session; Ctrl+C stops it
+	$(VPY) -m pwdog.notifier --config config/config.json
+
+UNIT_DIR := $(HOME)/.config/systemd/user
+
+install-notifier:  ## Start the notifier with every desktop login (systemd user service, no sudo)
+	mkdir -p $(UNIT_DIR)
+	sed 's|@REPO@|$(CURDIR)|g' systemd/pwdog-notifier.service.in > $(UNIT_DIR)/pwdog-notifier.service
+	systemctl --user daemon-reload
+	systemctl --user enable --now pwdog-notifier.service
+	systemctl --user --no-pager status pwdog-notifier.service | head -5
+
+uninstall-notifier:  ## Stop and remove the notifier user service
+	-systemctl --user disable --now pwdog-notifier.service
+	rm -f $(UNIT_DIR)/pwdog-notifier.service
+	systemctl --user daemon-reload
 
 logs:  ## Log summary: counts by type, hash-chain check, newest 10 events (logs/)
 	$(VPY) -m pwdog.logs stats

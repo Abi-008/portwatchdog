@@ -215,3 +215,20 @@ def test_profiler_defaults_and_shipped_geoip_paths() -> None:
 def test_profiler_validation(profiler: object, msg: str) -> None:
     probs = problems_of(json.dumps({"version": 1, "interface": "eth0", "profiler": profiler}))
     assert any(msg in p for p in probs), probs
+
+
+@pytest.mark.parametrize(
+    "notifier,msg",
+    [
+        ({"min_severity": "critical"}, "notifier.min_severity"),
+        ({"max_per_minute": 0}, "notifier.max_per_minute"),
+        ({"poll_ms": 10}, "notifier.poll_ms"),
+        ({"sound": "yes"}, "notifier.sound"),
+        ({"sound_file": ""}, "notifier.sound_file"),
+        ({"command": "notify-send"}, "notifier.command"),
+        ([], "'notifier' must be an object"),
+    ],
+)
+def test_notifier_validation(notifier: object, msg: str) -> None:
+    probs = problems_of(json.dumps({"version": 1, "interface": "eth0", "notifier": notifier}))
+    assert any(msg in p for p in probs), probs

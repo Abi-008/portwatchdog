@@ -70,5 +70,15 @@
     "save_seconds": 10,
     "geoip_city_db": "geoip/dbip-city-lite.mmdb",
     "geoip_asn_db": "geoip/dbip-asn-lite.mmdb"
+  },
+  "notifier": {
+    "enabled": true,
+    "min_severity": "medium",
+    "source_cooldown": 60,
+    "max_per_minute": 6,
+    "expire_ms": 10000,
+    "poll_ms": 1000,
+    "sound": true,
+    "sound_file": "/usr/share/sounds/freedesktop/stereo/dialog-warning.oga"
   }
 }

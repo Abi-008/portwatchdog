@@ -55,6 +55,8 @@ Planned module layout (built phase by phase, not all at once):
 | `src/pwdog/logs.py` | Read-only log query tool (`tail`, `query`, `stats`, `verify`) | 5 |
 | `src/pwdog/profiler.py` | Attacker profiles: decaying threat score, reputation, identity, offline GeoIP, passive OS hint | 6 |
 | `src/pwdog/profiles.py` | Read-only profile viewer (`list`, `show`) | 6 |
+| `src/pwdog/notifier.py` | Desktop pop-ups from `logs.db`, rate-limited, safe text | 7 |
+| `systemd/pwdog-notifier.service.in` | systemd user unit for the notifier (`make install-notifier`) | 7 |
 | `scripts/fetch_geoip.sh` | Download DB-IP Lite GeoIP databases (`make geoip`) | 6 |
 | `scripts/dns_listener.py` | Lab DNS server that refuses everything (harness target for AXFR) | 4 |
 | `src/pwdog/gate.py` | Verification-gated enforcement | 9 (pulled ahead) |
@@ -87,6 +89,8 @@ Each row is a deliberate deviation from the original architecture, with the reas
 | threat_score only grows; one number | Score decays (24 h half-life); identity (handshake-verified) kept as a separate field | Reassigned addresses fade; Phase 9 needs "how bad" and "is it real" as two answers | ADR-0017 |
 | "OS fingerprint" from ipinfo.io (it has none) | Passive initial-TTL estimate + raw-packet tool hints, labelled with confidence | Real signal from packets we already see; honest about TTL being forgeable | ADR-0017 |
 | Unbounded `attacker_profiles.json`, rewritten in place | Capped store, lowest-score eviction, atomic 0640 writes, strict load, corrupt file set aside | Floods can't evict the real attacker or fill memory; a crash can't leave half a file | ADR-0017 |
+| Root engine finds the GUI user, sets DISPLAY/XDG_RUNTIME_DIR, runs notify-send as them | Notifier runs as the desktop user (systemd user service), reads logs.db read-only | No privileged process inside a user session; a stuck desktop can't slow detection; works on Wayland | ADR-0018 |
+| One pop-up per alert, alert text as given | Per-source cooldown with summaries, global cap, high reputation always shown; text from validated fields only, escaped | Scan storms can't bury the important pop-up; attacker strings can't inject markup or links | ADR-0018 |
 | Runs as root | Exactly `CAP_BPF` + `CAP_NET_ADMIN` + `CAP_PERFMON`; no `CAP_NET_RAW` (XDP needs no raw socket) | Least privilege; fixes v1's "requires root" limitation | ADR-0010 |
 | Flat `src/pwdog-tool/` scripts | Installable `src/pwdog/` package (`pip install -e .`) | Importable, testable, versioned; module names kept 1:1 | Phase 0 |
 | No environment checks | `make verify` checks kernel, BTF, NIC driver, toolchain | Those facts decide the XDP toolchain; fail early, not mid-build | Phase 0 |
@@ -293,3 +297,27 @@ Each row is a deliberate deviation from the original architecture, with the reas
 - **Known limits.** Lab addresses are private, so live geo is only seen on a
   public sensor. DB-IP Lite is city-level and monthly. Whole-file JSON
   rewrites suit thousands of profiles, not millions (SQLite then).
+
+### Phase 7: notifier (`src/pwdog/notifier.py`, `systemd/pwdog-notifier.service.in`)
+
+- **Purpose.** Tell the person at the desktop, as it happens: alerts and
+  sources turning medium/high risk, as desktop pop-ups with a sound for high.
+- **Design (ADR-0018).** A separate process in the user's session follows
+  `logs.db` read-only, decides what to show (`Policy`: min severity,
+  per-source cooldown with "still scanning" summaries, global per-minute
+  cap with an "alert storm" notice, high reputation always shown), and calls
+  `notify-send`/`paplay` with argv lists. `make notify` runs it in a
+  terminal; `make install-notifier` makes it a systemd user service.
+- **Security notes.** No privilege, no network (unit allows only AF_UNIX),
+  no shell. Pop-up text comes only from validated fields (fixed type names,
+  parsed address, numbers) and is escaped, so attacker strings can't inject
+  markup or links. Bounded state.
+- **Tests.** `tests/test_notifier.py` (14 cases: text safety and injection,
+  cooldown and summaries, storm cap, high bypass, bounded state, read-only
+  follower without replay, notify-send argv via fake binaries, console
+  fallback, failure reporting, end to end from a real `logs.db`), config
+  validation.
+- **Logging.** Its own messages go to stderr (the journal under systemd).
+  It writes nothing to the sensor's logs.
+- **Known limits.** About a second of delay. Needs read access to `logs/`;
+  no pop-ups with nobody logged in (the logs still have everything).
