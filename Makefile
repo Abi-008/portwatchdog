@@ -102,7 +102,8 @@ install-notifier:  ## Start the notifier with every desktop login (systemd user 
 	mkdir -p $(UNIT_DIR)
 	sed -e 's|@REPO@|$(CURDIR)|g' -e 's|@CONFIG@|$(NOTIFY_CONFIG)|g' systemd/pwdog-notifier.service.in > $(UNIT_DIR)/pwdog-notifier.service
 	systemctl --user daemon-reload
-	systemctl --user enable --now pwdog-notifier.service
+	systemctl --user enable pwdog-notifier.service
+	systemctl --user restart pwdog-notifier.service
 	systemctl --user --no-pager status pwdog-notifier.service | head -5
 
 uninstall-notifier:  ## Stop and remove the notifier user service
@@ -147,7 +148,9 @@ install-service: bpf  ## (sudo) Run the sensor as a hardened systemd service, us
 	for db in geoip/*.mmdb; do [ -e "$$db" ] && sudo install -o root -g pwdog -m 0640 "$$db" $(GEOIP_SHARE)/; done; true
 	sudo install -o root -g root -m 0644 systemd/pwdog.service /etc/systemd/system/pwdog.service
 	sudo systemctl daemon-reload
-	sudo systemctl enable --now pwdog.service
+	sudo systemctl enable pwdog.service
+	@# restart, not just start: on a re-install the running sensor must load the new code
+	sudo systemctl restart pwdog.service
 	sleep 3
 	sudo systemctl --no-pager --lines=5 status pwdog.service
 	@echo "You were added to the pwdog group: log out and back in once, then plain 'pwdog status' works."

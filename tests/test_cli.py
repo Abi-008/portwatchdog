@@ -146,3 +146,28 @@ def test_user_outside_the_pwdog_group_gets_advice_not_a_traceback(
         assert "permission denied: /etc/portwatchdog/config.json" in err
         assert "log out and back in" in err
         assert f"sg pwdog -c 'pwdog {' '.join(argv)}'" in err
+
+
+def _recipe(target: str) -> list[str]:
+    lines = Path("Makefile").read_text().splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith(f"{target}:"))
+    out = []
+    for line in lines[start + 1:]:
+        if not line.startswith("\t"):
+            break
+        out.append(line.strip())
+    return out
+
+
+@pytest.mark.parametrize(("target", "unit"), [
+    ("install-service", "pwdog.service"),
+    ("install-notifier", "pwdog-notifier.service"),
+])  # fmt: skip
+def test_reinstall_restarts_the_running_unit(target: str, unit: str) -> None:
+    """Lab finding (Phase 11): after PR 11 Abi re-ran `make install-service`;
+    /opt/pwdog had the new code but the service kept running the old one
+    (active since before the install). `enable --now` starts a stopped unit
+    and does nothing to a running one."""
+    recipe = _recipe(target)
+    assert not any("enable --now" in line for line in recipe), recipe
+    assert any(line.endswith(f"restart {unit}") for line in recipe), recipe
