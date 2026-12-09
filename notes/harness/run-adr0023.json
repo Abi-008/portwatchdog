@@ -1,0 +1,292 @@
+{
+  "target": "10.10.10.10",
+  "own": "10.10.10.20",
+  "scenarios": [
+    {
+      "name": "slow",
+      "suite": "core",
+      "expect": [
+        "slow_scan"
+      ],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796831507.6483912,
+      "end": 1796831718.6406434,
+      "rc": 0,
+      "what": "sneaky-timed SYN scan (-T1): 12 ports, one every 15 s, about 3 minutes"
+    },
+    {
+      "name": "frag",
+      "suite": "core",
+      "expect": [
+        "syn_scan",
+        "tiny_fragment"
+      ],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796831721.6410813,
+      "end": 1796831722.4317434,
+      "rc": 0,
+      "what": "SYN scan hidden in 8-byte fragments (-f), 100 ports"
+    },
+    {
+      "name": "overlap",
+      "suite": "core",
+      "expect": [
+        "fragment_overlap"
+      ],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796831725.4319644,
+      "end": 1796831726.1319432,
+      "rc": 0,
+      "what": "3 datagrams whose fragments overlap (RFC 3128 evasion)"
+    },
+    {
+      "name": "syn",
+      "suite": "core",
+      "expect": [
+        "syn_scan"
+      ],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796831729.1321328,
+      "end": 1796831729.860043,
+      "rc": 0,
+      "what": "half-open SYN scan, 100 ports"
+    },
+    {
+      "name": "fin",
+      "suite": "core",
+      "expect": [
+        "fin_scan"
+      ],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796831732.8603745,
+      "end": 1796831733.6243556,
+      "rc": 0,
+      "what": "FIN scan, 100 ports"
+    },
+    {
+      "name": "null",
+      "suite": "core",
+      "expect": [
+        "null_scan"
+      ],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796831736.6247227,
+      "end": 1796831737.3432505,
+      "rc": 0,
+      "what": "NULL scan (no flags), 100 ports"
+    },
+    {
+      "name": "xmas",
+      "suite": "core",
+      "expect": [
+        "xmas_scan"
+      ],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796831740.3434832,
+      "end": 1796831741.0422034,
+      "rc": 0,
+      "what": "Xmas scan (FIN+PSH+URG), 100 ports"
+    },
+    {
+      "name": "ack",
+      "suite": "core",
+      "expect": [
+        "ack_scan"
+      ],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796831744.0425086,
+      "end": 1796831744.7993324,
+      "rc": 0,
+      "what": "ACK scan (firewall mapping), 100 ports"
+    },
+    {
+      "name": "maimon",
+      "suite": "core",
+      "expect": [
+        "maimon_scan"
+      ],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796831747.7998686,
+      "end": 1796831748.511765,
+      "rc": 0,
+      "what": "Maimon scan (FIN+ACK), 100 ports"
+    },
+    {
+      "name": "connect",
+      "suite": "core",
+      "expect": [
+        "syn_scan"
+      ],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796831751.5120738,
+      "end": 1796831752.395633,
+      "rc": 0,
+      "what": "full-connect scan, 300 ports (re-alerts: doubled since the SYN scan)"
+    },
+    {
+      "name": "invalid",
+      "suite": "core",
+      "expect": [
+        "invalid_flags"
+      ],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796831755.3958185,
+      "end": 1796831755.4769573,
+      "rc": 0,
+      "what": "one SYN+FIN packet: a flag combination no TCP stack sends"
+    },
+    {
+      "name": "dns_axfr",
+      "suite": "core",
+      "expect": [
+        "dns_zone_transfer"
+      ],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796831758.477181,
+      "end": 1796831758.6520872,
+      "rc": 0,
+      "what": "DNS zone transfer attempt (AXFR)"
+    },
+    {
+      "name": "dns_any",
+      "suite": "core",
+      "expect": [
+        "dns_any_query"
+      ],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796831761.6523316,
+      "end": 1796831761.6718912,
+      "rc": 0,
+      "what": "DNS ANY query"
+    },
+    {
+      "name": "dns_version",
+      "suite": "core",
+      "expect": [
+        "dns_version_probe"
+      ],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796831764.6721723,
+      "end": 1796831764.6953278,
+      "rc": 0,
+      "what": "DNS server fingerprint (CHAOS TXT version.bind)"
+    },
+    {
+      "name": "dirb",
+      "suite": "core",
+      "expect": [
+        "http_path_sweep",
+        "http_recon_path"
+      ],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796831767.6956036,
+      "end": 1796831770.22061,
+      "rc": 0,
+      "what": "dirb: 959-word directory brute force, browser-like User-Agent"
+    },
+    {
+      "name": "nikto",
+      "suite": "core",
+      "expect": [
+        "http_path_sweep",
+        "http_recon_path"
+      ],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796831773.2207897,
+      "end": 1796831801.9029315,
+      "rc": 0,
+      "what": "web vulnerability scanner (Nikto), 30 seconds"
+    },
+    {
+      "name": "nse",
+      "suite": "core",
+      "expect": [
+        "http_scanner_ua"
+      ],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796831804.90368,
+      "end": 1796831805.5470457,
+      "rc": 0,
+      "what": "Nmap NSE http-title: one request whose User-Agent names Nmap"
+    },
+    {
+      "name": "spoof",
+      "suite": "core",
+      "expect": [
+        "http_spoof_header"
+      ],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796831808.5473583,
+      "end": 1796831808.5598984,
+      "rc": 0,
+      "what": "one request claiming X-Forwarded-For: 127.0.0.1"
+    },
+    {
+      "name": "benign",
+      "suite": "core",
+      "expect": [],
+      "srcs": [
+        "10.10.10.20"
+      ],
+      "info": false,
+      "start": 1796831811.560024,
+      "end": 1796831813.605476,
+      "rc": 0,
+      "what": "20 normal connections to port 8080: must NOT alert"
+    }
+  ]
+}
