@@ -23,7 +23,7 @@ LOADER_CFLAGS := -O2 -g -Wall -Wextra -Werror -D_FORTIFY_SOURCE=2 -fstack-protec
                  -fPIE -pie -Wl,-z,relro,-z,now
 
 .DEFAULT_GOAL := help
-.PHONY: help venv install test lint verify env-report bpf install-loader run run-log score logs profiles status geoip notify install-notifier uninstall-notifier install-service uninstall-service score-service test-bpf clean
+.PHONY: help venv install test lint verify env-report bpf install-loader run run-log score logs profiles status geoip notify install-notifier uninstall-notifier install-service uninstall-service check-sandbox score-service test-bpf clean
 
 help:  ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-11s %s\n", $$1, $$2}'
@@ -154,6 +154,9 @@ install-service: bpf  ## (sudo) Run the sensor as a hardened systemd service, us
 	sleep 3
 	sudo systemctl --no-pager --lines=5 status pwdog.service
 	@echo "You were added to the pwdog group: log out and back in once, then plain 'pwdog status' works."
+
+check-sandbox:  ## (sudo) Prove each network-lockdown layer of the service blocks egress (ADR-0023)
+	sudo scripts/check_sandbox.sh
 
 uninstall-service:  ## (sudo) Stop and remove the service; keeps /etc/portwatchdog, logs and the pwdog user
 	-sudo systemctl disable --now pwdog.service

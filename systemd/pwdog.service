@@ -62,9 +62,25 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 RemoveIPC=yes
-# Netlink attaches XDP; AF_UNIX is the control socket; AF_INET/6 only for
-# reading interface addresses. The sensor never opens network connections.
-RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+
+# Network lockdown (ADR-0023): the sensor watches the network, it never
+# talks on it. Two independent layers, so one misconfiguration or bypass
+# does not open the other:
+#   1. Address families. socket() for anything but AF_UNIX (the control
+#      socket, journald) and AF_NETLINK (interface addresses, XDP mode) fails
+#      with EAFNOSUPPORT. No AF_INET/AF_INET6 means no TCP, UDP or ICMP
+#      socket; no AF_PACKET means no raw frames.
+#   2. IPAddressDeny=any. systemd attaches cgroup BPF filters to this
+#      service's cgroup that drop every IP packet its sockets send or
+#      receive, whatever the address. A different kernel mechanism from
+#      layer 1 (packets, not the socket() call), so a way around one is
+#      not a way around the other.
+# Neither touches the XDP program: XDP runs in the NIC driver for all
+# traffic on the interface, before sockets or cgroups exist for a packet.
+# PrivateNetwork=yes is NOT used: it would move the service into an empty
+# network namespace where ens160 does not exist to attach to.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+IPAddressDeny=any
 SystemCallArchitectures=native
 SystemCallFilter=@system-service bpf
 SystemCallErrorNumber=EPERM

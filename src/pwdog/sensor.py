@@ -14,13 +14,9 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
-import fcntl
-import ipaddress
 import json
 import os
 import signal
-import socket
-import struct
 import sys
 import time
 from pathlib import Path
@@ -45,6 +41,7 @@ from pwdog.flow_table import (
 )
 from pwdog.fragment_detector import FragmentDetector
 from pwdog.gate import BlockRefused, Gate, default_gateways, dns_servers
+from pwdog.ifaddr import interface_addresses, ip_sockets_refused
 from pwdog.ingest import (
     DEFAULT_LOADER,
     ControlEvent,
@@ -62,7 +59,6 @@ from pwdog.signature_scan_detector import Alert, ProbeType, SignatureScanDetecto
 from pwdog.slow_scan_detector import SlowScanDetector
 from pwdog.sockets import existing_connections
 
-SIOCGIFADDR = 0x8915
 ECE_CWR = 0xC0
 FLAG_NAMES = ((FIN, "F"), (SYN, "S"), (RST, "R"), (PSH, "P"), (ACK, "A"), (URG, "U"))
 
@@ -78,23 +74,13 @@ def local_addresses(iface: str) -> set[Addr]:
 
     XDP sees only inbound frames, so 'local' means 'one of the addresses this
     interface answers to': packets from these are ours, not a remote's.
+    Read over rtnetlink, not an AF_INET socket: the service may not create
+    IP sockets at all (ADR-0023).
     """
-    addrs: set[Addr] = set()
-    try:  # primary IPv4 address
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            req = struct.pack("256s", iface.encode()[:15])
-            res = fcntl.ioctl(s.fileno(), SIOCGIFADDR, req)
-            addrs.add(ipaddress.IPv4Address(res[20:24]))
-    except OSError:
-        pass
-    try:  # IPv6: /proc/net/if_inet6 lines are "<hex addr> idx plen scope flags name"
-        for line in Path("/proc/net/if_inet6").read_text().splitlines():
-            parts = line.split()
-            if len(parts) == 6 and parts[5] == iface:
-                addrs.add(ipaddress.IPv6Address(bytes.fromhex(parts[0])))
-    except OSError:
-        pass
-    return addrs
+    try:
+        return interface_addresses(iface)
+    except (OSError, ValueError):
+        return set()
 
 
 _event_log: EventLog | None = None
@@ -348,6 +334,9 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
             return 1
     if control is not None:
         control.start()
+    # Proof from inside the process that the unit's network sandbox holds
+    # (ADR-0023). Run by hand it is False: nothing forbids IP sockets there.
+    sandboxed = ip_sockets_refused()
 
     protected = set(local)
     if cfg.enforcement.protect_gateway_and_dns:
@@ -373,6 +362,7 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
             "geoip": geoip.source,
             "protected": sorted(str(a) for a in protected),
             "capabilities_dropped": dropped is not None,
+            "ip_sockets_refused": sandboxed,
             "existing_connections": seeded,
             "uid": os.geteuid(),
         }
@@ -401,6 +391,7 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
                 "profiles": len(profiler.profiles),
                 "high_risk": sum(p.reputation == "high" for p in profiler.profiles.values()),
                 "geoip": geoip.source,
+                "ip_sockets_refused": sandboxed,
                 "log_errors": _event_log.counters.errors if _event_log else 0,
                 "control_refused": control.refused if control else 0,
                 "loader_stats": loader_stats,

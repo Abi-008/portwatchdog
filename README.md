@@ -24,9 +24,9 @@ is about closing that hole without losing detection.
 | Lab results | 71 scored scenarios, 61 of them attacks. The full run passed 70; the one miss was a real bug (a reused source port hid a request), now fixed and passing on re-run. **0 false positives** in 7 benign traffic scenarios ([results](notes/harness/results.md)) |
 | Speed | Median 0.1 s to first alert. `-T1` "sneaky" scans are caught in 135 s by a separate hour-long ledger |
 | Cost | 0.1-0.2 % CPU, 35 MB RSS, **0 dropped events** over 106k packets of lab traffic |
-| Privilege | Runs as user `pwdog`. After start-up **no process holds any capability** (v1: root + kernel module) |
-| Tests | 432 tests, including 29 that load the real XDP program into network namespaces |
-| Decisions | 22 ADRs, each with the alternatives rejected ([docs/adr](docs/adr/README.md)) |
+| Privilege | Runs as user `pwdog`. After start-up **no process holds any capability**, and the service has **no network access** at all (v1: root + kernel module) |
+| Tests | 455 tests, including 30 that load the real XDP program into network namespaces |
+| Decisions | 23 ADRs, each with the alternatives rejected ([docs/adr](docs/adr/README.md)) |
 
 ## How it works
 

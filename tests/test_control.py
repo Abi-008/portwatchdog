@@ -387,6 +387,14 @@ def test_status_text_shows_enforcement() -> None:
     assert "enforcement" not in ctl._status(_status_reply())  # older sensor: no line
 
 
+def test_status_text_shows_the_network_sandbox() -> None:
+    """ADR-0023: the operator can see from `pwdog status` that the running
+    service cannot open IP sockets."""
+    assert "IP sockets refused" in ctl._status(_status_reply(ip_sockets_refused=True))
+    assert "network sandbox: off" in ctl._status(_status_reply(ip_sockets_refused=False))
+    assert "network sandbox" not in ctl._status(_status_reply())  # older sensor
+
+
 @pytest.mark.parametrize("alerts_only", [False, True])
 def test_alerts_only_keeps_per_connection_records_off_stdout(
     tmp_path: Path,
