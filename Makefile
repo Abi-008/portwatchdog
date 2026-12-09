@@ -60,8 +60,15 @@ $(BUILD):
 $(BUILD)/vmlinux.h: | $(BUILD)
 	$(BPFTOOL) btf dump file /sys/kernel/btf/vmlinux format c > $@
 
+# vmlinux.h is generated from the running kernel, not written by us: newer
+# kernels' BTF dumps contain lines clang warns about (kernel 7.0: "declaration
+# does not declare anything" for nested forward declarations). -isystem marks
+# that directory as system headers, so its warnings are hidden, while -Werror
+# still fails the build on any warning in OUR code (pwdog.bpf.c, pwdog.h).
+BPF_CFLAGS := -O2 -g -Wall -Wextra -Werror -target bpf -D__TARGET_ARCH_x86
+
 $(BUILD)/pwdog.bpf.o: bpf/pwdog.bpf.c bpf/pwdog.h $(BUILD)/vmlinux.h
-	$(CLANG) -O2 -g -Wall -target bpf -D__TARGET_ARCH_x86 -I$(BUILD) -Ibpf -c $< -o $@
+	$(CLANG) $(BPF_CFLAGS) -isystem $(BUILD) -Ibpf -c $< -o $@
 
 # The skeleton embeds the BPF object in a C header with typed handles to it.
 $(BUILD)/pwdog.skel.h: $(BUILD)/pwdog.bpf.o
