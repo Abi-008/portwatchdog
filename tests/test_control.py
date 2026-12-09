@@ -321,6 +321,24 @@ def test_cli_without_a_sensor(tmp_path: Path, capsys) -> None:
     assert "no sensor is running" in capsys.readouterr().err
 
 
+def test_cli_reaches_the_sensor_even_when_the_config_file_is_broken(
+    server: ControlServer, tmp_path: Path, capsys
+) -> None:
+    """Lab, Phase 8: with one bad value in config.json, `ctl reload` failed
+    in the client and never reached the sensor, so its "old config kept"
+    answer and audit record never happened; `ctl status` failed too."""
+    cfg = json.loads(Path("config/config.json").read_text())
+    cfg["control"]["socket"] = str(server.path)
+    cfg["flow_table"]["max_flows"] = -5  # invalid, but irrelevant to finding the socket
+    broken = tmp_path / "broken.json"
+    broken.write_text(json.dumps(cfg))
+    assert ctl.main(["--config", str(broken), "--json", "status"]) == 0
+    out = capsys.readouterr()
+    assert json.loads(out.out)["data"]["cmd"] == "status"  # the request was sent
+    assert "warning" in out.err and "max_flows" not in out.out
+    assert ctl.socket_path(tmp_path / "missing.json") == Path("run/pwdog.sock")
+
+
 def test_duplicate_sensor_stops_before_starting_the_loader(tmp_path: Path) -> None:
     """Lab, Phase 8: a second `make run` started the capability-holding loader
     against the live interface first, and was stopped only by the kernel's

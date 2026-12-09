@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from pwdog.config_manager import ConfigError, load_config
+from pwdog.config_manager import ConfigError, ControlConfig, load_config
 from pwdog.control import request
 
 
@@ -55,6 +55,34 @@ def _top(rows: list[dict[str, Any]]) -> str:
     return "\n".join(out)
 
 
+def socket_path(config: Path) -> Path:
+    """The control socket named in the config, even if the rest of it is broken.
+
+    Only `control.socket` is needed to reach the sensor. Validating the whole
+    file here (as first written) meant one bad value anywhere made every
+    command fail before it was sent, including `reload`, whose job is to tell
+    the operator what is wrong while the sensor keeps its old config, and
+    `status`, the way to ask what the sensor is doing.
+    """
+    try:
+        return Path(load_config(config).control.socket)
+    except ConfigError as exc:
+        try:
+            raw = json.loads(config.read_text())
+        except (OSError, ValueError):
+            raw = None
+        ctl = raw.get("control") if isinstance(raw, dict) else None
+        sock = ctl.get("socket") if isinstance(ctl, dict) else None
+        if not isinstance(sock, str) or not sock or "\0" in sock:
+            sock = ControlConfig.socket
+        lines = [ln.strip(" -") for ln in str(exc).splitlines() if ln.strip(" -")]
+        first = lines[1] if len(lines) > 1 else lines[0]  # the first problem, not the header
+        more = f" (+{len(lines) - 2} more)" if len(lines) > 2 else ""
+        print(f"pwdog-ctl: warning: {config} has problems: {first}{more}; using socket {sock}",
+              file=sys.stderr)  # fmt: skip
+        return Path(sock)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="pwdog-ctl", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -72,13 +100,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("reload")
     args = ap.parse_args(argv)
 
-    path = args.socket
-    if path is None:
-        try:
-            path = Path(load_config(args.config).control.socket)
-        except ConfigError as exc:
-            print(f"pwdog-ctl: {exc}", file=sys.stderr)
-            return 1
+    path = args.socket if args.socket is not None else socket_path(args.config)
     payload: dict[str, Any] = {}
     if args.cmd == "top":
         payload["n"] = args.n
