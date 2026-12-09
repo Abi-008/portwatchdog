@@ -37,6 +37,15 @@ def _status(d: dict[str, Any]) -> str:
         f"geoip {d['geoip'] or 'off'}  log errors {d['log_errors']}  "
         f"control refusals {d['control_refused']}",
     ]
+    enf = d.get("enforcement")
+    if enf:  # Phase 9: an operator checking status must see that blocking is on
+        paused = "  PAUSED (ctl resume)" if enf.get("paused") else ""
+        lines.append(
+            f"enforcement: {d.get('blocks_active', 0)} active blocks  "
+            f"blocks {enf.get('blocks', 0)}  would_block {enf.get('would_block', 0)}  "
+            f"refused {enf.get('refused', 0)}  unblocks {enf.get('unblocks', 0)}  "
+            f"protected {enf.get('protected', 0)}{paused}"
+        )
     if d["alert_types"]:
         types = ", ".join(f"{k} {v}" for k, v in d["alert_types"].items())
         lines.append(f"alert types: {types}")
