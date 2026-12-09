@@ -57,7 +57,9 @@ def _status(d: dict[str, Any]) -> str:
         lines.append(f"alert types: {types}")
     if d["loader_stats"]:
         stats = ", ".join(f"{k} {v}" for k, v in d["loader_stats"].items())
-        lines.append(f"kernel counters: {stats}")
+        age = d.get("loader_stats_age")
+        when = f" ({age:.0f}s ago)" if isinstance(age, int | float) else ""
+        lines.append(f"kernel counters{when}: {stats}")
     return "\n".join(lines)
 
 

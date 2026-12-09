@@ -38,6 +38,7 @@ from pwdog.ingest import (
     PayloadEvent,
     VerifiedEvent,
 )
+from pwdog.sensor import STATS_POLL
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bpf_send import (  # noqa: E402
@@ -826,6 +827,14 @@ def test_service_works_without_any_ip_socket(lab: dict[str, str], svc_dir: Path)
         assert status["alerts"] >= 1
         assert status["ip_sockets_refused"] is True
         assert SENSOR_IP in status["local"]
+        # Kernel counters are polled (lab finding: status used to show the
+        # previous request's answer). After one poll period they cover the
+        # scan: the kernel saw at least every frame the sensor processed.
+        time.sleep(STATS_POLL + 1.0)
+        status = request(sock, "status")["data"]
+        assert status["loader_stats_age"] is not None
+        assert status["loader_stats_age"] <= STATS_POLL + 1.0
+        assert status["loader_stats"]["packets"] >= status["packets"] >= 12
     finally:
         sensor.terminate()
         out, err = sensor.communicate(timeout=10)

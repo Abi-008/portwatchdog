@@ -202,7 +202,11 @@ Each row is a deliberate deviation from the original architecture, with the reas
   `tests/test_bpf_integration.py`, 9 kernel tests in private network
   namespaces (`make test-bpf`).
 - **Logging.** Loader `stats` counters: packets, tcp_events, ringbuf_full,
-  block_drops, malformed, fragments, non_tcp, verified.
+  block_drops, malformed, fragments, non_tcp, verified. The sensor polls
+  them every 5 s; `pwdog status` shows them with their age, and every 10
+  minutes (and at exit) they go to the journal and the log as
+  `loader_stats`. (Until the ADR-0023 lab run, `status` asked for them and
+  showed the answer to the *previous* request, so they could be hours old.)
 
 ### Phase 2: signature detection (`src/pwdog/signature_scan_detector.py`, `scripts/harness.py`)
 
