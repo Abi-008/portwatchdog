@@ -90,7 +90,16 @@ _event_log: EventLog | None = None
 
 
 def emit(record: dict[str, object]) -> None:
-    """Print one record as a JSON line, and persist it through the logger (Phase 5)."""
+    """Print one record as a JSON line, and persist it through the logger (Phase 5).
+
+    Every record leaves with a wall-clock time. Callers that decided something
+    at a known instant pass it; anything else is stamped here, ONCE, so stdout
+    (the journal) and the hash-chained database carry the same time. Before
+    this, records without one got a time only inside the logger, so a block
+    on stdout could not be lined up with the attack that caused it.
+    """
+    if "wall" not in record:
+        record = record | {"wall": round(time.time(), 3)}
     sys.stdout.write(json.dumps(record, separators=(",", ":")) + "\n")
     sys.stdout.flush()
     if _event_log is not None:
@@ -525,19 +534,22 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
                     flow = table.get(flow_key(6, ev.src, ev.sport, ev.dst, ev.dport))
                     if ev.proto == 6 and flow is not None and flow.state is FlowState.VERIFIED:
                         for alert in detectors.app_bound.observe(ev):
-                            prof = profiler.observe_bound(alert, time.time())
+                            # One clock read: decide and log at the same instant.
+                            bound_wall = time.time()
+                            prof = profiler.observe_bound(alert, bound_wall)
                             if prof is not None:
-                                for decision in gate.consider(prof, time.time()):
-                                    emit(decision)
+                                for decision in gate.consider(prof, bound_wall):
+                                    emit(decision | {"wall": round(bound_wall, 3)})
                 elif isinstance(ev, VerifiedEvent):
                     if ev.dst not in local:  # another interface's socket: not ours to judge
                         continue
                     table.mark_verified(ev.src, ev.sport, ev.dst, ev.dport, ev.ts)
                     detectors.handshake_verified(ev.src, ev.dport)
-                    newly = profiler.handshake_verified(ev.src, time.time())
+                    verified_wall = time.time()
+                    newly = profiler.handshake_verified(ev.src, verified_wall)
                     if newly is not None:  # a high-risk source just proved its address
-                        for decision in gate.consider(newly, time.time()):
-                            emit(decision)
+                        for decision in gate.consider(newly, verified_wall):
+                            emit(decision | {"wall": round(verified_wall, 3)})
                     verified = {
                         "event": "verified",
                         "ts": round(ev.ts, 6),

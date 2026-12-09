@@ -440,3 +440,50 @@ def test_alerts_only_keeps_per_connection_records_off_stdout(
     events = [json.loads(line)["event"] for line in capsys.readouterr().out.splitlines()]
     assert "started" in events
     assert ("verified" in events) is not alerts_only
+
+
+def test_every_emitted_record_carries_one_wall_time(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Phase 9 follow-up: block decisions on the connection-bound path went to
+    stdout without a wall time (only the database stamped one), so the journal
+    could not line a block up with the attack. emit() now stamps it once."""
+    from pwdog import sensor
+
+    seen: list[dict[str, object]] = []
+
+    class FakeLog:
+        def write(self, record: dict[str, object]) -> None:
+            seen.append(record)
+
+    monkeypatch.setattr(sensor, "_event_log", FakeLog())
+    monkeypatch.setattr(sensor.time, "time", lambda: 1_800_000_000.12345)
+    caller = {"event": "block", "src": "10.10.10.20"}
+    sensor.emit(caller)
+    sensor.emit({"event": "block", "src": "10.10.10.20", "wall": 5.0})  # caller's time wins
+    out = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert out[0]["wall"] == 1_800_000_000.123 and seen[0]["wall"] == out[0]["wall"]
+    assert out[1]["wall"] == 5.0 and seen[1]["wall"] == 5.0
+    assert "wall" not in caller  # the caller's dict is not mutated
+
+
+def test_cli_shows_manual_blocks_as_not_offences(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    replies = {
+        "block": {"src": "10.10.10.20", "ttl": 1200, "offence": 0, "prior_offences": 1},
+        "blocks": [
+            {"ip": "10.10.10.20", "ttl": 600, "since": 1.0, "by": "auto", "offence": 2,
+             "remaining": 500},
+            {"ip": "10.10.10.30", "ttl": 60, "since": 1.0, "by": "uid 0 pid 1", "offence": 0,
+             "remaining": 50},
+        ],
+    }  # fmt: skip
+    monkeypatch.setattr(ctl, "request", lambda path, cmd, payload: {"ok": True,
+                                                                    "data": replies[cmd]})
+    sock = str(tmp_path / "s")
+    assert ctl.main(["--socket", sock, "block", "10.10.10.20"]) == 0
+    assert "not counted as an offence; 1 prior automatic" in capsys.readouterr().out
+    assert ctl.main(["--socket", sock, "blocks"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "offence 2" in lines[0] and "manual" in lines[1] and "offence" not in lines[1]

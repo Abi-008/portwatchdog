@@ -29,7 +29,9 @@ connection-bound, so they alert but never block (ADR-0001's accepted miss).
                                        the network down with it)
 
 Every block expires (ADR-0005). The first block lasts `base_ttl`; each repeat
-offence doubles it, up to `max_ttl` (one day, the kernel side's limit).
+offence doubles it, up to `max_ttl` (one day, the kernel side's limit). Only
+automatic blocks are offences: an operator's manual block is a judgement, not
+evidence, so it never escalates a later automatic TTL (ADR-0020 amendment 2).
 Every block is logged with its evidence: the rule, the score, how the address
 was verified, the alerts behind it. Rollback: `unblock <ip>`, `unblock_all`,
 or stop the sensor, which detaches XDP and with it every block (fail open).
@@ -128,7 +130,7 @@ class Block:
     since: float  # wall clock
     expires: float
     by: str  # "auto" or "uid 1000 pid 123"
-    offence: int
+    offence: int  # automatic offence number; 0 = manual block (not an offence)
 
 
 class Gate:
@@ -256,15 +258,21 @@ class Gate:
         if why is not None:
             self.counters["refused"] += 1
             raise BlockRefused(f"{ip} is {why}: never blocked")
-        auto_ttl, offence = self.ttl_for(ip)
+        # The default TTL is what the next automatic block would get, but a
+        # manual block is NOT an offence: offence history must only reflect
+        # what the detection rules proved about the source. Otherwise a test
+        # block, or an operator acting on a hunch, would silently double the
+        # next automatic block, and the evidence chain could no longer say
+        # "offence 3" means three rule-backed decisions.
+        auto_ttl, next_offence = self.ttl_for(ip)
         ttl = auto_ttl if ttl is None else ttl
         if not 1 <= ttl <= self.cfg.max_ttl:
             raise BlockRefused(f"ttl must be 1..{self.cfg.max_ttl} seconds")
-        record: dict[str, Any] = {"src": ip, "ttl": ttl, "rule": "manual", "offence": offence,
-                                  "by": who}  # fmt: skip
+        record: dict[str, Any] = {"src": ip, "ttl": ttl, "rule": "manual", "offence": 0,
+                                  "prior_offences": next_offence - 1, "by": who}  # fmt: skip
         if prof is not None:
             record |= self._evidence(prof, now)
-        return self._block(addr, ttl, offence, now, who, record)
+        return self._block(addr, ttl, 0, now, who, record)
 
     def unblock(self, ip: str, who: str, now: float | None = None) -> dict[str, Any]:
         addr = ipaddress.ip_address(ip)
@@ -309,11 +317,12 @@ class Gate:
         self.apply(addr, ttl)
         ip = str(addr)
         self.active[ip] = Block(ip, ttl, now, now + ttl, who, offence)
-        self.offences[ip] = offence
-        self.offences.move_to_end(ip)
+        if offence > 0:  # automatic blocks only; 0 = manual, never escalates
+            self.offences[ip] = offence
+            self.offences.move_to_end(ip)
+            while len(self.offences) > MAX_OFFENDERS:
+                self.offences.popitem(last=False)
         self._acted(ip, now)
-        while len(self.offences) > MAX_OFFENDERS:
-            self.offences.popitem(last=False)
         self.counters["blocks"] += 1
         return {"event": "block", **record, "expires": round(now + ttl, 3)}
 

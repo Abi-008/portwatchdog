@@ -165,10 +165,12 @@ def main(argv: list[str] | None = None) -> int:
         if not data:
             print("no active blocks")
         for b in data:
+            kind = f"offence {b['offence']}" if b["offence"] else "manual"
             print(f"{b['ip']:<16} {b['remaining']:>6}s left of {b['ttl']}s  "
-                  f"offence {b['offence']}  by {b['by']}")  # fmt: skip
+                  f"{kind}  by {b['by']}")  # fmt: skip
     elif args.cmd == "block":
-        print(f"blocked {data['src']} for {data['ttl']}s (offence {data['offence']})")
+        print(f"blocked {data['src']} for {data['ttl']}s (manual: not counted as an offence; "
+              f"{data.get('prior_offences', 0)} prior automatic)")  # fmt: skip
     elif args.cmd == "unblock":
         print(f"unblocked {data['src']}" + ("" if data["was_blocked"] else " (was not blocked)"))
     elif args.cmd == "unblock_all":

@@ -111,3 +111,26 @@ same evidence, and forged scans after a block expired could do the same to
 a real host. An automatic block now also needs connection-bound evidence
 newer than the source's last block or unblock (`Gate.last_action`, capped
 like the offence table).
+
+## Amendment 2 (2026-12-09): only automatic blocks are offences
+
+**Problem.** `manual_block` recorded its block as the source's next offence,
+so a test block, or an operator blocking on a hunch, doubled every later
+automatic block of that source. Offence history is the escalation input and
+part of the evidence chain; it must mean "this many times the rules proved
+this source attacked over its own connections", not "this many times
+someone blocked it".
+
+**Decision.** Manual blocks are logged with `offence: 0` and
+`prior_offences: N` (the automatic history at that moment) and never touch
+the offence table. Their default TTL is still what the next automatic block
+would get, so an operator who doesn't pick one gets a proportionate block.
+A manual block still counts as an action for the newer-evidence rule
+(`last_action`), so an automatic re-block after it needs fresh evidence.
+`ctl blocks` shows `manual` instead of an offence number.
+
+**Same review: a wall time on every record.** Block decisions on the
+connection-bound and handshake paths reached stdout (the journal) without
+`wall`; only the database stamped one, so the journal could not line a
+block up with the attack. `sensor.emit` now stamps `wall` once, when the
+caller didn't, before both stdout and the logger, so both copies agree.

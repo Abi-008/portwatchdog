@@ -200,6 +200,31 @@ def test_expired_blocks_leave_the_list() -> None:
     assert ATTACKER not in lab.gate.active
 
 
+def test_manual_blocks_are_not_offences() -> None:
+    """Phase 9 follow-up: an operator's block is a judgement, not evidence.
+
+    It used to bump the offence counter, so one test block (or a hunch)
+    silently doubled the next automatic block of that source.
+    """
+    lab = Lab(base_ttl=600, max_ttl=86400)
+    # Manual first: default TTL is the would-be first offence, but no offence is recorded.
+    rec = lab.gate.manual_block(ATTACKER, None, "uid 1000 pid 7", T0, None)
+    assert rec["ttl"] == 600 and rec["offence"] == 0 and rec["prior_offences"] == 0
+    assert lab.gate.blocks(T0)[0]["offence"] == 0
+    lab.gate.unblock(ATTACKER, "uid 1000 pid 7", T0 + 1)
+    (auto1,) = lab.attack(now=T0 + 10)
+    assert auto1["offence"] == 1 and auto1["ttl"] == 600  # not 1200
+    lab.gate.expired(ATTACKER)
+    # Manual between two automatic blocks: shows the history, doesn't extend it.
+    rec = lab.gate.manual_block(ATTACKER, None, "uid 0", T0 + 700, None)
+    assert rec["offence"] == 0 and rec["prior_offences"] == 1 and rec["ttl"] == 1200
+    lab.gate.manual_block(ATTACKER, 60, "uid 0", T0 + 701, None)  # a re-block too
+    lab.gate.expired(ATTACKER)
+    (auto2,) = lab.attack(now=T0 + 2000)
+    assert auto2["offence"] == 2 and auto2["ttl"] == 1200  # not 2400 or 4800
+    assert lab.gate.offences == {ATTACKER: 2}
+
+
 # ---------------------------------------------------------------- modes and safety valves
 
 
