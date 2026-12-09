@@ -87,5 +87,12 @@
     "admin_uids": [],
     "read_uids": [],
     "max_clients": 16
+  },
+  "enforcement": {
+    "base_ttl": 600,
+    "max_ttl": 86400,
+    "max_blocks": 4096,
+    "max_blocks_per_minute": 20,
+    "protect_gateway_and_dns": true
   }
 }

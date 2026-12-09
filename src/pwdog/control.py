@@ -23,8 +23,8 @@ to /dev/portwall as root. v2's channel (ADR-0019):
   and a slow or hostile client can stall only its own connection (bounded
   clients, timeouts, requests per connection).
 
-Commands now: ping, status, profile <ip>, top [n] (read), reload (admin).
-Phase 9 adds block / unblock / blocks on the same channel.
+Commands: ping, status, profile <ip>, top [n], blocks (read); reload,
+block <ip> [ttl], unblock <ip>, unblock_all, resume (admin, Phase 9).
 """
 
 from __future__ import annotations
@@ -67,14 +67,25 @@ def _top_n(value: Any) -> int:
     return value
 
 
+def _ttl(value: Any) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 86400:
+        raise ValueError("ttl must be an integer 1-86400 seconds")
+    return value
+
+
 COMMANDS: dict[str, tuple[str, dict[str, Callable[[Any], Any]]]] = {
     "ping": (READ, {}),
     "status": (READ, {}),
     "profile": (READ, {"ip": _ip}),
     "top": (READ, {"n": _top_n}),
+    "blocks": (READ, {}),
     "reload": (ADMIN, {}),
+    "block": (ADMIN, {"ip": _ip, "ttl": _ttl}),  # Phase 9
+    "unblock": (ADMIN, {"ip": _ip}),
+    "unblock_all": (ADMIN, {}),
+    "resume": (ADMIN, {}),  # re-arm automatic blocking after the circuit breaker
 }
-OPTIONAL_ARGS = {"top": {"n"}}
+OPTIONAL_ARGS = {"top": {"n"}, "block": {"ttl"}}
 
 
 class ControlError(Exception):

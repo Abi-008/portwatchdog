@@ -362,3 +362,26 @@ def test_duplicate_sensor_stops_before_starting_the_loader(tmp_path: Path) -> No
     finally:
         live.close()
     assert not ran.exists()  # the privileged helper was never started
+
+
+def _status_reply(**extra: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "version": "0.1.0", "uptime": 5, "mode": "enforce", "interface": "ens160",
+        "xdp_mode": "native", "local": ["10.10.10.10"], "packets": 0, "flows": 0,
+        "alerts": 0, "profiles": 0, "high_risk": 0, "geoip": None, "log_errors": 0,
+        "control_refused": 0, "alert_types": {}, "loader_stats": {},
+    }  # fmt: skip
+    return base | extra
+
+
+def test_status_text_shows_enforcement() -> None:
+    """Lab finding (Phase 9): `ctl status` hid every enforcement counter, so an
+    operator could not tell from it that the sensor was blocking anyone."""
+    enf = {"blocks": 4, "would_block": 0, "refused": 6, "unblocks": 2,
+           "paused": False, "protected": 4}  # fmt: skip
+    text = ctl._status(_status_reply(blocks_active=1, enforcement=enf))
+    assert "enforcement: 1 active blocks  blocks 4  would_block 0  refused 6" in text
+    assert "PAUSED" not in text
+    paused = ctl._status(_status_reply(blocks_active=0, enforcement=enf | {"paused": True}))
+    assert "PAUSED (ctl resume)" in paused
+    assert "enforcement" not in ctl._status(_status_reply())  # older sensor: no line

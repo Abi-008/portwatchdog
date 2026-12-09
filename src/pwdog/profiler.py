@@ -262,11 +262,22 @@ class Profile:
     geo: dict[str, Any] = field(default_factory=dict)
     ttls: list[int] = field(default_factory=list)
     windows: list[int] = field(default_factory=list)
+    # Evidence-bound score (ADR-0020 amendment): only alerts raised from
+    # traffic inside kernel-verified TCP connections, which a third party
+    # can't forge. This, not `score`, is what the enforcement gate reads.
+    bound_score: float = 0.0
+    bound_score_at: float = 0.0
+    bound_counts: dict[str, int] = field(default_factory=dict)
 
     def score_at_time(self, now: float, half_life: float) -> float:
         if self.score <= 0.0:
             return 0.0
         return self.score * 0.5 ** (max(0.0, now - self.score_at) / half_life)
+
+    def bound_score_at_time(self, now: float, half_life: float) -> float:
+        if self.bound_score <= 0.0:
+            return 0.0
+        return self.bound_score * 0.5 ** (max(0.0, now - self.bound_score_at) / half_life)
 
     def as_dict(self, now: float | None = None, half_life: float | None = None) -> dict[str, Any]:
         """Stored form; with now/half_life also the current score and OS hint (for display)."""
@@ -288,9 +299,13 @@ class Profile:
             "geo": dict(self.geo),
             "ttls": list(self.ttls),
             "windows": list(self.windows),
+            "bound_score": round(self.bound_score, 3),
+            "bound_score_at": self.bound_score_at,
+            "bound_counts": dict(self.bound_counts),
         }
         if now is not None and half_life is not None:
             out["threat_score"] = round(self.score_at_time(now, half_life), 1)
+            out["connection_score"] = round(self.bound_score_at_time(now, half_life), 1)
             out["os_hint"] = os_hint(self.ttls, self.windows)
         return out
 
@@ -319,6 +334,15 @@ def _ints(obj: dict[str, Any], key: str, hi: int, limit: int) -> list[int]:
         or not all(isinstance(x, int) and not isinstance(x, bool) and 0 <= x <= hi for x in v)
     ):
         raise ProfileFormatError(f"{key} is not a list of integers")
+    return v
+
+
+def _counts(v: Any) -> dict[str, int]:
+    if not isinstance(v, dict) or not all(
+        isinstance(k, str) and len(k) <= 64 and isinstance(n, int) and n >= 0
+        for k, n in v.items()
+    ):
+        raise ProfileFormatError("counts are not a {type: count} object")
     return v
 
 
@@ -368,6 +392,10 @@ def profile_from_dict(obj: Any, history: int) -> Profile:
         geo=geo,
         ttls=_ints(obj, "ttls", 255, MAX_SAMPLES),
         windows=_ints(obj, "windows", 65535, MAX_SAMPLES),
+        # Absent in stores written before Phase 9: no bound evidence then.
+        bound_score=min(MAX_SCORE, max(0.0, _num(obj, "bound_score", optional=True) or 0.0)),
+        bound_score_at=_num(obj, "bound_score_at", optional=True) or 0.0,
+        bound_counts=_counts(obj.get("bound_counts", {})),
     )
 
 
@@ -468,10 +496,33 @@ class Profiler:
             events.append(self._change(prof, level, score, why))
         return prof, events
 
-    def handshake_verified(self, src: Addr, wall: float) -> None:
-        """The source completed a TCP handshake: its address is real, not spoofed."""
+    def observe_bound(self, alert: Alert, wall: float) -> Profile | None:
+        """An alert raised only from traffic inside kernel-verified connections.
+
+        Feeds the evidence-bound score the gate reads. The alert itself was
+        already shown and counted by observe(); this adds no history.
+        """
         if not self.cfg.enabled:
-            return
+            return None
+        prof = self.profiles.get(str(alert.src))
+        if prof is None:
+            return None
+        weight = WEIGHT[SEVERITY.get(alert.type, "medium")]
+        if alert.type not in prof.bound_counts:
+            weight *= NEW_TYPE_FACTOR
+        prof.bound_score = min(MAX_SCORE, prof.bound_score_at_time(wall, self.half_life) + weight)
+        prof.bound_score_at = wall
+        prof.bound_counts[alert.type] = prof.bound_counts.get(alert.type, 0) + 1
+        self.dirty = True
+        return prof
+
+    def handshake_verified(self, src: Addr, wall: float) -> Profile | None:
+        """The source completed a TCP handshake: its address is real, not spoofed.
+
+        Returns the profile if this just changed it from unverified to verified.
+        """
+        if not self.cfg.enabled:
+            return None
         ip = str(src)
         prof = self.profiles.get(ip)
         if prof is None:
@@ -482,6 +533,8 @@ class Profiler:
         elif prof.identity != "verified":
             prof.identity, prof.verified_at = "verified", wall
             self.dirty = True
+            return prof
+        return None
 
     def _threshold(self, level: str) -> float:
         return {"low": 0.0, "medium": self.cfg.medium_score, "high": self.cfg.high_score}[level]

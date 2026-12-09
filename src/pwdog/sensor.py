@@ -29,8 +29,21 @@ from pwdog import __version__
 from pwdog.app_detector import AppDetector
 from pwdog.config_manager import DEFAULT_PATH, Config, ConfigError, ConfigManager
 from pwdog.control import ControlError, ControlServer, Request
-from pwdog.flow_table import ACK, FIN, PSH, RST, SYN, URG, Addr, FlowTable, Packet
+from pwdog.flow_table import (
+    ACK,
+    FIN,
+    PSH,
+    RST,
+    SYN,
+    URG,
+    Addr,
+    FlowState,
+    FlowTable,
+    Packet,
+    flow_key,
+)
 from pwdog.fragment_detector import FragmentDetector
+from pwdog.gate import BlockRefused, Gate, default_gateways, dns_servers
 from pwdog.ingest import (
     DEFAULT_LOADER,
     ControlEvent,
@@ -113,6 +126,12 @@ class Detectors:
         )
         self.fragment = FragmentDetector(cfg.detection.fragment)
         self.app = AppDetector(cfg.detection.app)
+        # Same rules, fed only payloads from kernel-verified connections. Its
+        # alerts are not shown (the one above already raised them); they are
+        # the evidence the enforcement gate may act on (ADR-0020 amendment).
+        # A separate instance, so forged payloads can't top up a count that a
+        # real request then completes.
+        self.app_bound = AppDetector(cfg.detection.app)
 
     def probe(self, pkt: Packet, ts: float, ttl: int, window: int) -> list[Alert]:
         """One TCP segment, whether XDP parsed it or the fragment tracker rebuilt it."""
@@ -165,9 +184,9 @@ def run(config_path: Path, loader_path: Path, packets: bool = True) -> int:
 
 # Sections a reload can apply to the running sensor. Everything else is read
 # once at start (it sizes tables or attaches programs) and needs a restart.
-LIVE_SECTIONS = ("allowlist", "mode", "log_level")
+LIVE_SECTIONS = ("allowlist", "mode", "log_level", "enforcement")
 SECTIONS = ("interface", "mode", "allowlist", "flow_table", "log_level", "detection",
-            "logging", "profiler", "notifier", "control")  # fmt: skip
+            "logging", "profiler", "notifier", "control", "enforcement")  # fmt: skip
 
 
 class Live:
@@ -223,6 +242,11 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
         emit(record)
         for change in changes:
             emit(change | {"wall": record["wall"]})
+        if prof is not None and gate is not None:
+            for decision in gate.consider(prof, wall):
+                emit(decision | {"wall": record["wall"]})
+
+    gate: Gate | None = None
 
     live = Live(cfg)
     started_wall, started_mono = time.time(), time.monotonic()
@@ -249,6 +273,8 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
         except ValueError as exc:
             emit({"event": "config_reload", "by": who, "ok": False, "error": str(exc)})
             raise
+        if gate is not None:
+            gate.cfg = live.cfg.enforcement
         emit({"event": "config_reload", "by": who, "ok": True, **result})
         return result
 
@@ -289,6 +315,19 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
             control.close()  # don't leave a socket nobody answers
         return 1
 
+    protected = set(local)
+    if cfg.enforcement.protect_gateway_and_dns:
+        protected |= default_gateways() | dns_servers()
+    gate = Gate(
+        cfg.enforcement,
+        mode=lambda: live.cfg.mode,
+        allowlisted=lambda a: a in live.cfg.allowlist,
+        protected=protected,
+        apply=loader.block,
+        remove=loader.unblock,
+        half_life=profiler.half_life,
+        high_score=float(cfg.profiler.high_score),
+    )
     emit(
         {
             "event": "started",
@@ -298,6 +337,7 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
             "local": sorted(str(a) for a in local),
             "profiles": len(profiler.profiles),
             "geoip": geoip.source,
+            "protected": sorted(str(a) for a in protected),
         }
     )
     for warning in warnings:
@@ -327,6 +367,9 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
                 "log_errors": _event_log.counters.errors if _event_log else 0,
                 "control_refused": control.refused if control else 0,
                 "loader_stats": loader_stats,
+                "blocks_active": len(gate.blocks(now)),
+                "enforcement": gate.counters
+                | {"paused": gate.paused_until > now, "protected": len(protected)},
             }
         if req.cmd == "profile":
             prof = profiler.profiles.get(req.args["ip"])
@@ -351,8 +394,34 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
                 }
                 for p in ranked
             ]
+        who = f"uid {req.peer.uid} pid {req.peer.pid}"
         if req.cmd == "reload":
-            return do_reload(f"uid {req.peer.uid} pid {req.peer.pid}")
+            return do_reload(who)
+        if req.cmd == "blocks":
+            return gate.blocks(now)
+        if req.cmd == "block":
+            ip = req.args["ip"]
+            try:
+                rec = gate.manual_block(ip, req.args.get("ttl"), who, now,
+                                        profiler.profiles.get(ip))  # fmt: skip
+            except BlockRefused as exc:
+                emit({"event": "block_refused", "src": ip, "by": who, "reason": str(exc)})
+                raise
+            emit(rec | {"wall": round(now, 3)})
+            return rec
+        if req.cmd == "unblock":
+            rec = gate.unblock(req.args["ip"], who, now)
+            emit(rec | {"wall": round(now, 3)})
+            return rec
+        if req.cmd == "unblock_all":
+            recs = gate.unblock_all(who, now)
+            for rec in recs:
+                emit(rec | {"wall": round(now, 3)})
+            return {"unblocked": [r["src"] for r in recs]}
+        if req.cmd == "resume":
+            gate.resume()
+            emit({"event": "enforcement_resumed", "by": who})
+            return {"resumed": True}
         raise ValueError(f"unhandled command {req.cmd}")
 
     if control is not None:
@@ -410,12 +479,22 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
                         continue  # only requests addressed to this host
                     for alert in detectors.app.observe(ev):
                         emit_alert(alert, ev.src)
+                    flow = table.get(flow_key(6, ev.src, ev.sport, ev.dst, ev.dport))
+                    if ev.proto == 6 and flow is not None and flow.state is FlowState.VERIFIED:
+                        for alert in detectors.app_bound.observe(ev):
+                            prof = profiler.observe_bound(alert, time.time())
+                            if prof is not None:
+                                for decision in gate.consider(prof, time.time()):
+                                    emit(decision)
                 elif isinstance(ev, VerifiedEvent):
                     if ev.dst not in local:  # another interface's socket: not ours to judge
                         continue
                     table.mark_verified(ev.src, ev.sport, ev.dst, ev.dport, ev.ts)
                     detectors.handshake_verified(ev.src, ev.dport)
-                    profiler.handshake_verified(ev.src, time.time())
+                    newly = profiler.handshake_verified(ev.src, time.time())
+                    if newly is not None:  # a high-risk source just proved its address
+                        for decision in gate.consider(newly, time.time()):
+                            emit(decision)
                     emit(
                         {
                             "event": "verified",
@@ -431,6 +510,8 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
                         continue
                     table.mark_local(ev.peer, ev.pport, ev.local, ev.lport, ev.ts)
                 elif isinstance(ev, ControlEvent):
+                    if ev.kind == "expired" and isinstance(ev.data.get("addr"), str):
+                        gate.expired(ev.data["addr"])
                     if ev.kind == "stats":
                         loader_stats.clear()
                         loader_stats.update({k: v for k, v in ev.data.items() if k != "kind"})

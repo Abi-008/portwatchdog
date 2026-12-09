@@ -175,6 +175,31 @@ def describe_reputation(rec: dict[str, Any]) -> Popup | None:
     )
 
 
+def _duration(seconds: int) -> str:
+    if seconds >= 3600 and seconds % 3600 == 0:
+        return f"{seconds // 3600} h"
+    if seconds >= 60:
+        return f"{seconds // 60} min"
+    return f"{seconds} s"
+
+
+def describe_block(rec: dict[str, Any]) -> Popup | None:
+    """A block (or would-block) decision -> pop-up. Unblocks and expiries stay quiet."""
+    src = _src(rec.get("src"))
+    ttl = _int(rec.get("ttl"))
+    if src is None or ttl is None or ttl <= 0:
+        return None
+    by = "automatically" if rec.get("by") == "auto" else "by an operator"
+    if rec.get("event") == "block":
+        return Popup(safe(f"Blocked {src} for {_duration(ttl)}"),
+                     safe(f"blocked {by} · threat score {_num(rec.get('threat_score')) or 0:.0f}"
+                          " · undo: pwdog.ctl unblock"), "critical", sound=True)  # fmt: skip
+    if rec.get("event") == "would_block":
+        return Popup(safe(f"Would block {src} ({_duration(ttl)})"),
+                     safe("alert_only mode: nothing was blocked"), "normal")  # fmt: skip
+    return None
+
+
 @dataclass
 class _Source:
     last_shown: float
@@ -208,6 +233,11 @@ class Policy:
 
     def feed(self, category: str, rec: dict[str, Any], now: float) -> list[Popup]:
         out: list[Popup] = []
+        if category == "block":  # Phase 9: the sensor acted (or would have)
+            popup = describe_block(rec)
+            if popup is not None:
+                self._emit(popup, now, out, forced=rec.get("event") == "block")
+            return out
         if category != "scan":
             return out
         if rec.get("event") == "reputation":

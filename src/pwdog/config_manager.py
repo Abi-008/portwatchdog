@@ -193,6 +193,24 @@ class ProfilerConfig:
     geoip_asn_db: str = ""
 
 
+# enforcement: name -> (default, minimum, maximum)   (Phase 9, ADR-0020)
+ENFORCEMENT_LIMITS: dict[str, tuple[int, int, int]] = {
+    "base_ttl": (600, 10, 86400),
+    "max_ttl": (86400, 10, 86400),  # the loader refuses anything longer
+    "max_blocks": (4096, 1, 65536),  # the kernel blocklist holds 65536
+    "max_blocks_per_minute": (20, 1, 1000),
+}
+
+
+@dataclass(frozen=True)
+class EnforcementConfig:
+    base_ttl: int = 600  # first block; doubles per repeat offence
+    max_ttl: int = 86400
+    max_blocks: int = 4096
+    max_blocks_per_minute: int = 20  # automatic blocks; more pauses automation
+    protect_gateway_and_dns: bool = True  # never block the default gateway or resolvers
+
+
 @dataclass(frozen=True)
 class ControlConfig:
     """Phase 8, ADR-0019: the Unix socket the CLI talks to."""
@@ -241,6 +259,7 @@ class Config:
     profiler: ProfilerConfig = ProfilerConfig()
     notifier: NotifierConfig = NotifierConfig()
     control: ControlConfig = ControlConfig()
+    enforcement: EnforcementConfig = EnforcementConfig()
 
     @property
     def enforcing(self) -> bool:
@@ -284,7 +303,7 @@ def parse_config(text: str) -> Config:
     problems: list[str] = []
     known = {
         "version", "interface", "mode", "allowlist", "flow_table", "log_level", "detection",
-        "logging", "profiler", "notifier", "control",
+        "logging", "profiler", "notifier", "control", "enforcement",
     }  # fmt: skip
     for key in sorted(set(raw) - known):
         problems.append(f"unknown key {key!r}")  # catches typos like "allow_list"
@@ -354,6 +373,7 @@ def parse_config(text: str) -> Config:
     profiler = _parse_profiler(raw.get("profiler", {}), problems)
     notifier = _parse_notifier(raw.get("notifier", {}), problems)
     control = _parse_control(raw.get("control", {}), problems)
+    enforcement = _parse_enforcement(raw.get("enforcement", {}), problems)
 
     if problems:
         raise ConfigError(problems)
@@ -369,6 +389,7 @@ def parse_config(text: str) -> Config:
         profiler=profiler,
         notifier=notifier,
         control=control,
+        enforcement=enforcement,
     )
 
 
@@ -403,6 +424,34 @@ def _parse_profiler(raw: Any, problems: list[str]) -> ProfilerConfig:
         problems.append("profiler.medium_score must be below profiler.high_score")
         return ProfilerConfig()
     return ProfilerConfig(**values)
+
+
+def _parse_enforcement(raw: Any, problems: list[str]) -> EnforcementConfig:
+    if not isinstance(raw, dict):
+        problems.append("'enforcement' must be an object")
+        return EnforcementConfig()
+    before = len(problems)
+    for key in sorted(set(raw) - set(ENFORCEMENT_LIMITS) - {"protect_gateway_and_dns"}):
+        problems.append(f"unknown key 'enforcement.{key}'")
+    protect = raw.get("protect_gateway_and_dns", True)
+    if not isinstance(protect, bool):
+        problems.append(f"'enforcement.protect_gateway_and_dns' must be true or false, "
+                        f"got {protect!r}")  # fmt: skip
+    values: dict[str, Any] = {"protect_gateway_and_dns": protect}
+    for key, (default, lo, hi) in ENFORCEMENT_LIMITS.items():
+        value = raw.get(key, default)
+        if not _is_int(value):
+            problems.append(f"'enforcement.{key}' must be an integer, got {value!r}")
+        elif not lo <= value <= hi:
+            problems.append(f"'enforcement.{key}' must be between {lo} and {hi}, got {value}")
+        else:
+            values[key] = value
+    if len(problems) != before:
+        return EnforcementConfig()
+    if values["base_ttl"] > values["max_ttl"]:
+        problems.append("enforcement.base_ttl must not exceed enforcement.max_ttl")
+        return EnforcementConfig()
+    return EnforcementConfig(**values)
 
 
 def _parse_control(raw: Any, problems: list[str]) -> ControlConfig:

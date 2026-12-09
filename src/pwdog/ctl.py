@@ -4,6 +4,10 @@
     python -m pwdog.ctl top [-n 10]         highest-risk sources, live
     python -m pwdog.ctl profile 10.10.10.20 one source's full profile, live
     python -m pwdog.ctl reload              re-read the config (admin)
+    python -m pwdog.ctl blocks              active blocks, time left
+    python -m pwdog.ctl block 10.10.10.20 [--ttl 600]   (admin, enforce mode)
+    python -m pwdog.ctl unblock 10.10.10.20 | --all     (admin)
+    python -m pwdog.ctl resume              re-arm automatic blocking after a pause (admin)
     python -m pwdog.ctl ping
 
 The socket path comes from the config (`control.socket`), or --socket.
@@ -33,6 +37,15 @@ def _status(d: dict[str, Any]) -> str:
         f"geoip {d['geoip'] or 'off'}  log errors {d['log_errors']}  "
         f"control refusals {d['control_refused']}",
     ]
+    enf = d.get("enforcement")
+    if enf:  # Phase 9: an operator checking status must see that blocking is on
+        paused = "  PAUSED (ctl resume)" if enf.get("paused") else ""
+        lines.append(
+            f"enforcement: {d.get('blocks_active', 0)} active blocks  "
+            f"blocks {enf.get('blocks', 0)}  would_block {enf.get('would_block', 0)}  "
+            f"refused {enf.get('refused', 0)}  unblocks {enf.get('unblocks', 0)}  "
+            f"protected {enf.get('protected', 0)}{paused}"
+        )
     if d["alert_types"]:
         types = ", ".join(f"{k} {v}" for k, v in d["alert_types"].items())
         lines.append(f"alert types: {types}")
@@ -98,14 +111,29 @@ def main(argv: list[str] | None = None) -> int:
     prof = sub.add_parser("profile")
     prof.add_argument("ip")
     sub.add_parser("reload")
+    sub.add_parser("blocks")
+    blk = sub.add_parser("block")
+    blk.add_argument("ip")
+    blk.add_argument("--ttl", type=int, help="seconds (default: escalating, from the config)")
+    unb = sub.add_parser("unblock")
+    unb_what = unb.add_mutually_exclusive_group(required=True)
+    unb_what.add_argument("ip", nargs="?")
+    unb_what.add_argument("--all", action="store_true", help="lift every block")
+    sub.add_parser("resume")
     args = ap.parse_args(argv)
+    if args.cmd == "unblock" and args.all:
+        args.cmd = "unblock_all"
 
     path = args.socket if args.socket is not None else socket_path(args.config)
     payload: dict[str, Any] = {}
     if args.cmd == "top":
         payload["n"] = args.n
-    elif args.cmd == "profile":
+    elif args.cmd in ("profile", "unblock"):
         payload["ip"] = args.ip
+    elif args.cmd == "block":
+        payload["ip"] = args.ip
+        if args.ttl is not None:
+            payload["ttl"] = args.ttl
     try:
         reply = request(path, args.cmd, payload)
     except (FileNotFoundError, ConnectionRefusedError):
@@ -125,6 +153,18 @@ def main(argv: list[str] | None = None) -> int:
         print(_status(data))
     elif args.cmd == "top":
         print(_top(data))
+    elif args.cmd == "blocks":
+        if not data:
+            print("no active blocks")
+        for b in data:
+            print(f"{b['ip']:<16} {b['remaining']:>6}s left of {b['ttl']}s  "
+                  f"offence {b['offence']}  by {b['by']}")  # fmt: skip
+    elif args.cmd == "block":
+        print(f"blocked {data['src']} for {data['ttl']}s (offence {data['offence']})")
+    elif args.cmd == "unblock":
+        print(f"unblocked {data['src']}" + ("" if data["was_blocked"] else " (was not blocked)"))
+    elif args.cmd == "unblock_all":
+        print(f"unblocked {len(data['unblocked'])}: {', '.join(data['unblocked']) or 'none'}")
     elif args.cmd == "reload":
         print(f"reloaded: applied {data['applied'] or 'nothing'}; "
               f"needs restart: {data['restart_needed'] or 'nothing'}")  # fmt: skip

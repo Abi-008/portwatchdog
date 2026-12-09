@@ -232,3 +232,26 @@ def test_profiler_validation(profiler: object, msg: str) -> None:
 def test_notifier_validation(notifier: object, msg: str) -> None:
     probs = problems_of(json.dumps({"version": 1, "interface": "eth0", "notifier": notifier}))
     assert any(msg in p for p in probs), probs
+
+
+@pytest.mark.parametrize(
+    "enforcement,msg",
+    [
+        ({"base_ttl": 5}, "enforcement.base_ttl"),
+        ({"max_ttl": 100000}, "enforcement.max_ttl"),
+        ({"base_ttl": 7200, "max_ttl": 3600}, "must not exceed"),
+        ({"max_blocks": 70000}, "enforcement.max_blocks"),
+        ({"protect_gateway_and_dns": "no"}, "protect_gateway_and_dns"),
+        ({"block_unverified": True}, "enforcement.block_unverified"),
+        ([], "'enforcement' must be an object"),
+    ],
+)
+def test_enforcement_validation(enforcement: object, msg: str) -> None:
+    probs = problems_of(json.dumps({"version": 1, "interface": "eth0",
+                                    "enforcement": enforcement}))  # fmt: skip
+    assert any(msg in p for p in probs), probs
+
+
+def test_default_mode_is_alert_only() -> None:
+    cfg = parse_config(json.dumps({"version": 1, "interface": "eth0"}))
+    assert cfg.mode == "alert_only" and cfg.enforcement.protect_gateway_and_dns
