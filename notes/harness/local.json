@@ -1,0 +1,18 @@
+{
+  "target": "local",
+  "scenarios": [
+    {
+      "name": "local_web",
+      "suite": "benign",
+      "expect": [],
+      "srcs": [
+        "*"
+      ],
+      "info": false,
+      "start": 1796811294.9323425,
+      "end": 1796811304.81351,
+      "rc": 0,
+      "what": "the sensor host browses 10 sites (30 HTTPS fetches) and resolves names"
+    }
+  ]
+}

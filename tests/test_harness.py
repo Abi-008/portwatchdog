@@ -49,3 +49,83 @@ def test_missing_alert_fails(tmp_path: Path) -> None:
 
 def test_run_refuses_targets_outside_the_lab(tmp_path: Path) -> None:
     assert harness.run("8.8.8.8", tmp_path / "x.json") == 2
+
+
+# ---------------------------------------------------------------- Phase 11
+
+
+def sc(name: str, expect: list[str], srcs: list[str], start: float, end: float,
+       **kw: object) -> dict:  # fmt: skip
+    return {"name": name, "suite": "matrix", "expect": expect, "srcs": srcs,
+            "start": start, "end": end} | kw  # fmt: skip
+
+
+def alert(kind: str, src: str, wall: float) -> dict:
+    return {"event": "alert", "type": kind, "src": src, "wall": wall}
+
+
+def test_cells_only_count_alerts_from_their_own_sources(tmp_path: Path) -> None:
+    """Parallel cells overlap in time; each is judged on its own address."""
+    m, log = write(tmp_path,
+                   [sc("syn_T1", ["slow_scan"], ["10.10.10.100"], 100, 300),
+                    sc("fin_T1", ["slow_scan"], ["10.10.10.101"], 100, 300)],
+                   [alert("slow_scan", "10.10.10.100", 250)])  # fmt: skip
+    assert harness.score(m, log) == 1  # fin_T1 raised nothing
+
+
+def test_decoy_scenario_needs_every_source(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    srcs = ["10.10.10.100", "10.10.10.101", "10.10.10.102"]
+    m, log = write(tmp_path, [sc("decoys", ["syn_scan"], srcs, 100, 110)],
+                   [alert("syn_scan", s, 105) for s in srcs[:2]])  # fmt: skip
+    assert harness.score(m, log) == 1
+    m, log = write(tmp_path, [sc("decoys", ["syn_scan"], srcs, 100, 110)],
+                   [alert("syn_scan", s, 105) for s in srcs])  # fmt: skip
+    assert harness.score(m, log) == 0
+    assert "first alert" in capsys.readouterr().out
+
+
+def test_info_rows_are_recorded_not_scored(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    m, log = write(tmp_path, [sc("udp", [], ["10.10.10.100"], 100, 110, info=True)],
+                   [alert("syn_scan", "10.10.10.100", 105)])  # fmt: skip
+    assert harness.score(m, log) == 0
+    out = capsys.readouterr().out
+    assert "| INFO |" in out and "0/0 scenarios passed (1 INFO not scored)" in out
+
+
+def test_stray_alerts_from_unknown_sources_fail_the_run(tmp_path: Path) -> None:
+    m, log = write(tmp_path, [sc("syn_T3", ["syn_scan"], ["10.10.10.100"], 100, 110)],
+                   [alert("syn_scan", "10.10.10.100", 101),
+                    alert("ack_scan", "93.184.216.34", 105)])  # fmt: skip
+    assert harness.score(m, log) == 1
+
+
+def test_local_traffic_is_judged_on_any_unused_source(tmp_path: Path) -> None:
+    m, log = write(tmp_path, [sc("local_web", [], ["*"], 100, 130, suite="benign")],
+                   [alert("ack_scan", "151.101.1.1", 120)])  # fmt: skip
+    assert harness.score(m, log) == 1
+    m, log = write(tmp_path, [sc("local_web", [], ["*"], 100, 130, suite="benign")], [])
+    assert harness.score(m, log) == 0
+
+
+def test_spoof_pool_must_stay_in_the_lab() -> None:
+    net = harness.ipaddress.ip_network("10.10.10.0/24")
+    assert harness.parse_pool("10.10.10.100-10.10.10.102", net) == [
+        "10.10.10.100", "10.10.10.101", "10.10.10.102"]  # fmt: skip
+    with pytest.raises(ValueError):
+        harness.parse_pool("10.10.10.250-10.10.11.5", net)
+    assert harness.run("10.10.10.10", Path("/nonexistent/x.json"), only={"syn_T3"},
+                       pool="8.8.8.0-8.8.8.9") == 2  # fmt: skip
+
+
+def test_matrix_covers_every_type_and_timing() -> None:
+    names = {s.name for s in harness.SCENARIOS if s.suite == "matrix"}
+    assert len(names) == 30
+    for kind in ("syn", "fin", "null", "xmas", "ack", "maimon"):
+        for timing in ("T1", "T2", "T3", "T4", "T5"):
+            assert f"{kind}_{timing}" in names
+    spoofed = [s for s in harness.SCENARIOS if s.spoof]
+    assert all("{src}" in s.argv for s in spoofed)  # every spoofed command uses its source

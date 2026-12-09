@@ -63,11 +63,12 @@ Planned module layout (built phase by phase, not all at once):
 | `scripts/dns_listener.py` | Lab DNS server that refuses everything (harness target for AXFR) | 4 |
 | `src/pwdog/gate.py` | Verification-gated enforcement: rules, protected set, TTL escalation, circuit breaker, evidence | 9 |
 | `src/pwdog/privdrop.py` | Sensor drops its own capabilities after the loader attaches (service mode) | 10 |
+| `src/pwdog/sockets.py` | Connections open at start-up, from /proc/net/tcp{,6} (never probes) | 11 |
 | `src/pwdog/cli.py` | `pwdog`: one command for control, logs, profiles, notifier, sensor | 10 |
 | `systemd/pwdog.service` | Hardened system unit, user `pwdog`, ambient caps, `make install-service` | 10 |
 | `scripts/service_config.py` | Makes `/etc/portwatchdog/config.json` from the lab config (paths only) | 10 |
 | `scripts/verify_env.sh` | Environment check behind `make verify` | 0 |
-| `scripts/harness.py` | Scan test harness, run from the attacker VM | 2–3 |
+| `scripts/harness.py` | Scan test harness and Phase 11 matrix (suites, per-cell sources, latency, FP scoring) | 2–11 |
 | `scripts/frag_probe.py` | Overlapping-fragment sender for the harness | 3 |
 
 ## Changes from v1 (interview material)
@@ -103,6 +104,8 @@ Each row is a deliberate deviation from the original architecture, with the reas
 | `portwall.c` blocks any detected IP forever via a Netfilter hook | `gate.py` blocks only verified, high-risk, unprotected sources, via the XDP blocklist, with escalating TTLs | Spoofed scans can't trigger blocks; every block expires; no kernel module | ADR-0020 |
 | No way to see why an IP was blocked, or to undo it except by hand | Evidence on every block; `ctl blocks/unblock/unblock_all`; stopping the sensor lifts all | Explainable and reversible enforcement | ADR-0020 |
 | `portwatchdog.service` runs the engine as root | Unit runs as user `pwdog` with 3 ambient caps, NoNewPrivileges and a strict sandbox; loader and sensor both drop to zero capabilities after attach | A compromise of the running service gets no capability and no way to gain one | ADR-0021 |
+| Tested by hand with Nmap timing variants and hping3; "some false positives" | Scored matrix: 6 scan types x T1-T5, evasion tricks, hping3, benign traffic and gaps as INFO, one source address per cell, latency per scan | Every claim about coverage and false positives is a reproducible table | ADR-0022 |
+| Restart forgets every open connection | Connections open at start-up seeded from `/proc/net/tcp` | A restart no longer turns busy peers into ACK/Maimon "scanners" | ADR-0022 |
 | `portwatchdog` CLI is an exec manager running `portwall` commands | `pwdog` CLI with no privilege: socket requests and read-only files; access through the `pwdog` group | No privileged CLI, nothing to inject into | ADR-0021 |
 | Auto-block without limits | Circuit breaker: >20 auto-blocks/minute pauses automation; `alert_only` dry-run reports `would_block` | A mass false positive degrades to alerting instead of cutting the host off | ADR-0020 |
 | Gateway and DNS blockable unless the admin listed them | Default gateway and resolvers auto-protected, plus this host and non-unicast addresses | The worst self-inflicted outage can't happen even with an empty allowlist | ADR-0020 |
@@ -428,4 +431,37 @@ Each row is a deliberate deviation from the original architecture, with the reas
 - **Logging.** The `started` event records `capabilities_dropped` and `uid`.
 - **Known limits.** Install needs sudo once. Group membership needs a
   re-login. The service and `make run` can't run at the same time.
+
+### Phase 11: test matrix and false-positive tuning (`scripts/harness.py`, `src/pwdog/sockets.py`)
+
+- **Purpose.** Measure coverage, speed and false positives, not just "it fires".
+- **Design (ADR-0022).** The harness has these suites:
+  - `matrix`: 6 TCP scan types x T1-T5.
+  - `evasion`: decoys, fragments, padding, source port 53, bad checksums,
+    the rate boundary, under-threshold, and UDP/SCTP/IP-protocol as INFO.
+  - `hping`: hand-made flag sets, ECN, retries, ICMP/UDP as INFO.
+  - `benign`: browsing, page-heavy visit, health checks, few ports, DNS,
+    retries.
+  - `local`: the sensor host's own internet traffic.
+  - `core`: the 19 regression scenarios.
+
+  Each spoofed cell has its own lab address (a /32 alias on Kali while it
+  runs), so detector state never leaks between cells. Scoring:
+  - per scenario: its own sources and window, exact expected types, and
+    time to first alert;
+  - stray alerts from unused addresses fail the run.
+- **False positives fixed.** On a restart, open connections looked like
+  ACK/Maimon probes. The sensor now seeds them from /proc/net/tcp{,6} at
+  start-up: never probes, no identity credit.
+- **Tests.** `tests/test_sockets.py`: parser, IPv6 and mapped addresses,
+  closing states, the real table, seeded flows yield no probes.
+  `tests/test_harness.py`: per-source cells, decoys, INFO, stray, local,
+  pool scope, matrix completeness. Kernel test: 12 held connections plus a
+  restart raise no alert (`maimon_scan` without the fix).
+- **Results.** Cloud dry run `notes/harness/matrix-cloud.md`: 44/44,
+  detection 37/37, 0 benign alerts, median 0.1 s to first alert. Lab run
+  in `notes/harness/`.
+- **Known limits.** UDP, SCTP, IP-protocol and ICMP discovery are not
+  detected (INFO rows). A flow evicted after 600 s of total silence, then
+  closed by its peer, looks new.
 

@@ -23,7 +23,7 @@ LOADER_CFLAGS := -O2 -g -Wall -Wextra -Werror -D_FORTIFY_SOURCE=2 -fstack-protec
                  -fPIE -pie -Wl,-z,relro,-z,now
 
 .DEFAULT_GOAL := help
-.PHONY: help venv install test lint verify env-report bpf install-loader run run-log score logs profiles status geoip notify install-notifier uninstall-notifier install-service uninstall-service test-bpf clean
+.PHONY: help venv install test lint verify env-report bpf install-loader run run-log score logs profiles status geoip notify install-notifier uninstall-notifier install-service uninstall-service score-service test-bpf clean
 
 help:  ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-11s %s\n", $$1, $$2}'
@@ -102,7 +102,8 @@ install-notifier:  ## Start the notifier with every desktop login (systemd user 
 	mkdir -p $(UNIT_DIR)
 	sed -e 's|@REPO@|$(CURDIR)|g' -e 's|@CONFIG@|$(NOTIFY_CONFIG)|g' systemd/pwdog-notifier.service.in > $(UNIT_DIR)/pwdog-notifier.service
 	systemctl --user daemon-reload
-	systemctl --user enable --now pwdog-notifier.service
+	systemctl --user enable pwdog-notifier.service
+	systemctl --user restart pwdog-notifier.service
 	systemctl --user --no-pager status pwdog-notifier.service | head -5
 
 uninstall-notifier:  ## Stop and remove the notifier user service
@@ -118,6 +119,14 @@ logs:  ## Log summary: counts by type, hash-chain check, newest 10 events (logs/
 score:  ## Score the harness run (notes/harness/run.json) against the sensor log
 	$(VPY) scripts/harness.py score notes/harness/run.json notes/harness/sensor.jsonl \
 	  | tee notes/harness/results.md
+
+# The installed service logs to the journal: take its JSON lines from the
+# start of the run (the manifest's first scenario, minus a minute).
+score-service:  ## Score a harness run against the pwdog service's journal (+ local.json if present)
+	journalctl -u pwdog -o cat --since "@$$($(VPY) -c 'import json;print(int(min(s["start"] for s in json.load(open("notes/harness/run.json"))["scenarios"]))-60)')" \
+	  | grep '^{' > notes/harness/sensor.jsonl
+	$(VPY) scripts/harness.py score notes/harness/run.json $(wildcard notes/harness/local.json) \
+	  notes/harness/sensor.jsonl | tee notes/harness/results.md
 
 install-service: bpf  ## (sudo) Run the sensor as a hardened systemd service, user pwdog, at boot
 	$(VPY) -m pip wheel --quiet --wheel-dir build/wheels .
@@ -139,7 +148,9 @@ install-service: bpf  ## (sudo) Run the sensor as a hardened systemd service, us
 	for db in geoip/*.mmdb; do [ -e "$$db" ] && sudo install -o root -g pwdog -m 0640 "$$db" $(GEOIP_SHARE)/; done; true
 	sudo install -o root -g root -m 0644 systemd/pwdog.service /etc/systemd/system/pwdog.service
 	sudo systemctl daemon-reload
-	sudo systemctl enable --now pwdog.service
+	sudo systemctl enable pwdog.service
+	@# restart, not just start: on a re-install the running sensor must load the new code
+	sudo systemctl restart pwdog.service
 	sleep 3
 	sudo systemctl --no-pager --lines=5 status pwdog.service
 	@echo "You were added to the pwdog group: log out and back in once, then plain 'pwdog status' works."

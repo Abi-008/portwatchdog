@@ -228,6 +228,27 @@ class FlowTable:
         flow.last_seen = now
         self._insert(key, flow)
 
+    def seed_existing(self, local: Addr, lport: int, peer: Addr, pport: int, now: float) -> None:
+        """A connection that was already open when the sensor started (ADR-0022).
+
+        Recorded as ours (LOCAL_INITIATED, initiator = this host) whichever
+        side opened it: what matters is that the peer's packets on it are
+        never probes. It earns the peer no verified identity: the sensor never
+        saw that handshake, so it can't vouch for it.
+        """
+        key = flow_key(6, local, lport, peer, pport)
+        self._pop(key)  # start-up: nothing to keep
+        flow = Flow(
+            initiator=local,
+            iport=lport,
+            responder=peer,
+            rport=pport,
+            state=FlowState.LOCAL_INITIATED,
+            first_seen=now,
+            last_seen=now,
+        )
+        self._insert(key, flow)
+
     def mark_verified(self, a: Addr, aport: int, b: Addr, bport: int, now: float) -> bool:
         """Called from the kernel tracepoint event (SYN_RECV → ESTABLISHED).
 

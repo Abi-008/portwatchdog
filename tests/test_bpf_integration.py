@@ -458,6 +458,23 @@ def test_tcp_payload_first_two_segments_per_flow(lab: dict[str, str], app_loader
     assert [p.seq for p in got[:2]] == [0, 100]
 
 
+def test_new_connection_on_a_reused_port_is_reported_again(
+    lab: dict[str, str], app_loader: Loader
+) -> None:
+    """Lab, Phase 11: Kali's ephemeral ports wrapped after ~28k connections; the
+    core `spoof` request reused port 44474, whose earlier connections had used
+    up the 2-segment budget, so the X-Forwarded-For request never reached the
+    detector. A SYN (no ACK) starts a new connection and resets the count."""
+    seg = [tcp_segment(41010, 80, f"GET /{i} HTTP/1.1\r\n\r\n".encode(), seq=100 * i)
+           for i in range(4)]  # fmt: skip
+    syn = tcp_segment(41010, 80, b"", flags=0x02)
+    synack = tcp_segment(41010, 80, b"", flags=0x12)  # not a new connection
+    frames = [syn, seg[0], seg[1], seg[2], synack, syn, seg[3]]
+    send_frames(lab, *(ipv4_packet(ATTACKER_IP, SENSOR_IP, 6, t) for t in frames))
+    got = payloads(collect(app_loader))
+    assert [p.data.split(b" ")[1] for p in got] == [b"/0", b"/1", b"/3"]
+
+
 def test_short_payload_excludes_ethernet_padding(lab: dict[str, str], app_loader: Loader) -> None:
     send_frames(lab, ipv4_packet(ATTACKER_IP, SENSOR_IP, 6, tcp_segment(41002, 80, b"G")))
     got = payloads(collect(app_loader))
@@ -788,3 +805,48 @@ def test_without_ambient_caps_no_new_privs_keeps_the_loader_powerless(
 
 def threading_count(pid: int) -> int:
     return len(list(Path(f"/proc/{pid}/task").iterdir()))
+
+
+# ------------------------------------------------- Phase 11: false positives
+
+PEER_SERVER = ("import socket,time;s=socket.socket();s.setsockopt(socket.SOL_SOCKET,"
+               "socket.SO_REUSEADDR,1);s.bind(('0.0.0.0',9443));s.listen(16);"
+               "c=[s.accept()[0] for _ in range(12)];time.sleep(4);[x.close() for x in c];"
+               "time.sleep(2)")  # fmt: skip
+HOLDING_CLIENT = (f"import socket,time;c=[socket.create_connection(('{ATTACKER_IP}',9443))"
+                  " for _ in range(12)];time.sleep(12)")  # fmt: skip
+
+
+def test_connections_open_before_start_are_not_scans(lab: dict[str, str], tmp_path: Path) -> None:
+    """ADR-0022, the restart case: the sensor host holds 12 connections to a
+    peer, the sensor (re)starts, then the peer closes them all. Each FIN+ACK
+    is the first packet the new sensor sees on that flow, on 12 distinct
+    local ports: a Maimon scan, unless the sensor knew they existed."""
+    server = subprocess.Popen(["ip", "netns", "exec", NS_A, sys.executable, "-c", PEER_SERVER])
+    time.sleep(0.3)
+    client = subprocess.Popen(["ip", "netns", "exec", NS_S, sys.executable, "-c",
+                               HOLDING_CLIENT])  # fmt: skip
+    time.sleep(0.5)
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"version": 1, "interface": "vs0",
+                               "logging": {"dir": str(tmp_path / "logs")},
+                               "control": {"enabled": False}}))  # fmt: skip
+    cfg.chmod(0o644)
+    sensor = subprocess.Popen(
+        ["ip", "netns", "exec", NS_S, sys.executable, "-m", "pwdog.sensor", "--config",
+         str(cfg), "--loader", str(LOADER), "--alerts-only"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )  # fmt: skip
+    try:
+        server.wait(timeout=20)  # it closed all 12 while the sensor watched
+        time.sleep(1.0)
+    finally:
+        sensor.terminate()
+        out, err = sensor.communicate(timeout=10)
+        client.kill()
+        client.wait()
+    records = [json.loads(x) for x in out.splitlines() if x.startswith("{")]
+    (started,) = [r for r in records if r.get("event") == "started"]
+    assert started["existing_connections"] >= 12, out + err
+    alerts = [r for r in records if r.get("event") == "alert"]
+    assert alerts == [], alerts

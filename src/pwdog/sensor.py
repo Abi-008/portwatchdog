@@ -60,6 +60,7 @@ from pwdog.logger import EventLog, LogSetupError
 from pwdog.profiler import STORE_NAME, GeoIP, Profiler
 from pwdog.signature_scan_detector import Alert, ProbeType, SignatureScanDetector
 from pwdog.slow_scan_detector import SlowScanDetector
+from pwdog.sockets import existing_connections
 
 SIOCGIFADDR = 0x8915
 ECE_CWR = 0xC0
@@ -221,6 +222,14 @@ class Live:
 def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) -> int:
     local = local_addresses(cfg.interface)
     table = FlowTable(cfg.flow_table, is_local=lambda a: a in local)
+    # Connections open before we started are not probes (ADR-0022): without
+    # this, every restart turns busy peers into ACK/Maimon "scanners".
+    seeded = 0
+    started_at = time.time()
+    for conn_local, lport, peer, pport in existing_connections():
+        if conn_local in local and peer not in local:
+            table.seed_existing(conn_local, lport, peer, pport, started_at)
+            seeded += 1
     detectors = Detectors(cfg, table)
     geoip = GeoIP(cfg.profiler.geoip_city_db, cfg.profiler.geoip_asn_db)
     store = Path(cfg.logging.dir) / STORE_NAME  # the log dir is already checked 0750 and ours
@@ -364,6 +373,7 @@ def _run(cfg: Config, loader_path: Path, packets: bool, manager: ConfigManager) 
             "geoip": geoip.source,
             "protected": sorted(str(a) for a in protected),
             "capabilities_dropped": dropped is not None,
+            "existing_connections": seeded,
             "uid": os.geteuid(),
         }
     )
