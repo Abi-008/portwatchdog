@@ -48,6 +48,8 @@
 #define TCP_ESTABLISHED 1
 #define TCP_SYN_SENT    2
 #define TCP_SYN_RECV    3
+#define TH_SYN          0x02  /* flag bits in byte 13 of the TCP header */
+#define TH_ACK          0x10
 
 char LICENSE[] SEC("license") = "Dual MIT/GPL";
 
@@ -435,7 +437,7 @@ int pwdog_xdp(struct xdp_md *ctx)
 	 * costs two events, not thousands. */
 	__u32 hlen = (__u32)tcp->doff * 4;
 	__u16 tdport = bpf_ntohs(tcp->dest);
-	if (l4_len > hlen && app_watched(tdport, PWDOG_APP_TCP)) {
+	if (app_watched(tdport, PWDOG_APP_TCP)) {
 		struct pwdog_flowkey fk = {};
 		__u8 one = 1, *seen;
 		fk.family = src.family;
@@ -443,6 +445,16 @@ int pwdog_xdp(struct xdp_md *ctx)
 		fk.dport = tcp->dest;
 		__builtin_memcpy(fk.saddr, src.addr, 16);
 		__builtin_memcpy(fk.daddr, daddr, 16);
+		/* A SYN without ACK opens a NEW connection on this 4-tuple: forget
+		 * the old connection's count. Without this, a client that reuses a
+		 * source port (ephemeral-port wrap after ~28k connections, or on
+		 * purpose: curl --local-port) had every later request on it hidden
+		 * from the app-layer detectors (Phase 11 lab finding). A forged SYN
+		 * can only make us report two more segments of that flow. */
+		if ((((__u8 *)tcp)[13] & (TH_SYN | TH_ACK)) == TH_SYN)
+			bpf_map_delete_elem(&payload_flows, &fk);
+		if (l4_len <= hlen)
+			return XDP_PASS;
 		seen = bpf_map_lookup_elem(&payload_flows, &fk);
 		if (seen && *seen >= PWDOG_PAYLOAD_SEGS)
 			return XDP_PASS;

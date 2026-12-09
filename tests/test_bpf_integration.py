@@ -458,6 +458,23 @@ def test_tcp_payload_first_two_segments_per_flow(lab: dict[str, str], app_loader
     assert [p.seq for p in got[:2]] == [0, 100]
 
 
+def test_new_connection_on_a_reused_port_is_reported_again(
+    lab: dict[str, str], app_loader: Loader
+) -> None:
+    """Lab, Phase 11: Kali's ephemeral ports wrapped after ~28k connections; the
+    core `spoof` request reused port 44474, whose earlier connections had used
+    up the 2-segment budget, so the X-Forwarded-For request never reached the
+    detector. A SYN (no ACK) starts a new connection and resets the count."""
+    seg = [tcp_segment(41010, 80, f"GET /{i} HTTP/1.1\r\n\r\n".encode(), seq=100 * i)
+           for i in range(4)]  # fmt: skip
+    syn = tcp_segment(41010, 80, b"", flags=0x02)
+    synack = tcp_segment(41010, 80, b"", flags=0x12)  # not a new connection
+    frames = [syn, seg[0], seg[1], seg[2], synack, syn, seg[3]]
+    send_frames(lab, *(ipv4_packet(ATTACKER_IP, SENSOR_IP, 6, t) for t in frames))
+    got = payloads(collect(app_loader))
+    assert [p.data.split(b" ")[1] for p in got] == [b"/0", b"/1", b"/3"]
+
+
 def test_short_payload_excludes_ethernet_padding(lab: dict[str, str], app_loader: Loader) -> None:
     send_frames(lab, ipv4_packet(ATTACKER_IP, SENSOR_IP, 6, tcp_segment(41002, 80, b"G")))
     got = payloads(collect(app_loader))
