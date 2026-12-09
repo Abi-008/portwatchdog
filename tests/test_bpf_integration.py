@@ -650,6 +650,9 @@ def test_enforce_blocks_recon_over_verified_connections_and_unblock_restores(
     assert block["rule"] == "verified_high_risk" and block["identity"] == "verified", out + err
     assert block["connection_score"] >= 70 and block["src"] == ATTACKER_IP
     assert block["connection_evidence"].get("http_recon_path", 0) >= 1
+    # The bound path used to print blocks without a wall time (journal only).
+    assert all(isinstance(r.get("wall"), float) for r in records), out
+    assert abs(block["expires"] - (block["wall"] + block["ttl"])) < 0.01
     assert any(r.get("event") == "unblock" for r in records)
     logged = (tmp_path / "logs" / "blocked_ips.log").read_text()
     assert '"event":"block"' in logged and '"event":"unblock"' in logged

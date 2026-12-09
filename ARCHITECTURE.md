@@ -389,14 +389,17 @@ Each row is a deliberate deviation from the original architecture, with the reas
   lab finding, ADR-0020 amendment), identity verified, not protected, circuit breaker closed. A block
   goes to the loader's `block <ip> <ttl>` (ADR-0011) and into the XDP map,
   where packets from that source are dropped before the stack. TTL 600 s,
-  doubling per repeat offence. `alert_only` logs `would_block` instead.
+  doubling per repeat offence; only automatic blocks are offences, manual
+  ones never escalate a later TTL (ADR-0020 amendment 2). `alert_only` logs
+  `would_block` instead. Every emitted record carries one `wall` time, the
+  same on stdout and in the database.
   Operator commands via the control socket; block pop-ups via the notifier.
 - **Security notes.** Spoofable sources and forgeable evidence (port scans, segments outside a verified flow) never cause a block; allowlist, own
   addresses, gateway, resolvers and non-unicast addresses never blocked,
   manually or automatically; bounded active blocks and offence table;
   automation pauses on a block storm; every decision logged with evidence;
   fail open on expiry and on sensor exit.
-- **Tests.** `tests/test_gate.py` (23 cases: forged scans then an
+- **Tests.** `tests/test_gate.py` (26 cases: manual blocks are not offences, forged scans then an
   innocent connection never block, bound evidence decays, the rule, spoofed never
   blocked, late verification, medium not enough, no double block,
   protected/allowlisted/non-host addresses, TTL escalation and cap,
