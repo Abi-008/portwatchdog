@@ -153,10 +153,12 @@ static __always_inline void report_fragment(struct xdp_md *ctx, struct pwdog_add
 	/* Copy min(24, payload length, bytes actually in the frame). The
 	 * payload length comes from the IP header, not the frame: Ethernet pads
 	 * short frames to 60 bytes, and padding is not payload. A fixed-bound
-	 * loop with a bounds check per byte is what the verifier can prove safe. */
+	 * loop with a bounds check per byte is what the verifier can prove safe.
+	 * No #pragma unroll: clang cannot fully unroll a loop with an early exit
+	 * (it warned and emitted a loop anyway), and the verifier has accepted
+	 * bounded loops since 5.3, like the payload copy below. */
 	__u8 *p = payload;
 	int i;
-#pragma unroll
 	for (i = 0; i < PWDOG_FRAG_DATA; i++) {
 		if ((__u32)i >= plen || (void *)(p + i + 1) > data_end)
 			break;
@@ -479,6 +481,8 @@ int BPF_PROG(pwdog_verify, const struct sock *sk, const int oldstate, const int 
 	struct pwdog_event *ev;
 	__u16 family;
 	__u8 kind;
+
+	(void)ctx; /* BPF_PROG passes the raw context too; we use the typed args */
 
 	if (newstate != TCP_ESTABLISHED)
 		return 0;

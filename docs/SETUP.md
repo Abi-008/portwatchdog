@@ -457,6 +457,7 @@ never touches `ens160`.
 | `load failed: Operation not permitted` | Capabilities missing: `make install-loader` again (rebuilds lose them) |
 | `"xdp_mode":"generic"` | The card isn't vmxnet3: `make verify IFACE=ens160` |
 | No `packet` lines during a scan | Scanning the wrong address, or Kali's lab card is down: `ping -c 3 10.10.10.10` from Kali |
+| `make bpf` stops with `error: … [-Werror,…]` in `bpf/pwdog.bpf.c` | The BPF build treats any warning in our own C as an error, on purpose. Paste the output into the PWD project. Warnings inside the generated `build/bpf/vmlinux.h` are hidden (it is passed as a system header), so a clean build prints no warnings at all |
 
 ## Logs
 
