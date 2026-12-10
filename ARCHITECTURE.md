@@ -2,7 +2,8 @@
 
 PortWatchdog detects network reconnaissance (port scans and probing) against
 the host it runs on, and responds in proportion to how much it can prove about
-the sender. It is a solo, from-scratch rebuild of a May 2025 team capstone (v1).
+the sender. It is a from-scratch rebuild of a May 2025 team capstone (v1), written with
+an AI pair-programmer (Claude); see the README's "How this was built".
 v1 is the reference design and the bar to beat; no v1 code is reused.
 
 This file is the running architecture record: one section per module, added in
