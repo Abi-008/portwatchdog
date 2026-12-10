@@ -35,7 +35,7 @@ Pick 3-4.
   types × timings, decoys, fragments, bad checksums, hping3 probes, benign
   traffic, and explicit coverage gaps. Each scenario uses its own source
   address and reports time to first alert. It found 4 real flaws, which
-  were fixed before release. 487 automated tests, 35 of which load the
+  were fixed before release. 515 automated tests, 35 of which load the
   real XDP program in network namespaces.
 - Recorded **24 architecture decision records**. They cover the
   tamper-evident SHA-256 hash-chained event log, the peer-credential-
@@ -137,7 +137,8 @@ Also found and fixed in earlier phases:
 | Logs | Plain files + SQLite | Hash-chained SQLite + files, verifiable, hardened paths |
 | Operator interface | CLI shells out to `portwall block-ip` as root | Unprivileged CLI over a peer-credential socket, fixed command table |
 | Alerts | Root process sets DISPLAY and runs notify-send | User service, read-only, rate-limited, safe text |
-| Testing | Nmap and hping3 by hand, "some false positives" | 71-scenario scored matrix, 0 false positives, 487 automated tests |
+| Install | README steps: root pip, build and `insmod` the module, edit the interface into the code | One command: checks the machine first, installs per distro, writes a validated config for the host, proves the service answers; uninstaller ([ADR-0025](adr/0025-one-command-installer.md)) |
+| Testing | Nmap and hping3 by hand, "some false positives" | 71-scenario scored matrix, 0 false positives, 515 automated tests |
 
 The full table, with reasons and ADR links, is in [ARCHITECTURE.md](../ARCHITECTURE.md#changes-from-v1-interview-material).
 
@@ -158,7 +159,7 @@ The full table, with reasons and ADR links, is in [ARCHITECTURE.md](../ARCHITECT
 - Privileges: 3 capabilities for under 1 s at start-up (0.8-0.9 s
   measured), then 0. `systemd-analyze
   security` 1.3 (1.8 before the network lockdown).
-- 487 tests (35 kernel), 24 ADRs, about 6.7k lines of Python and 1.5k of C.
+- 515 tests (35 kernel), 25 ADRs, about 6.7k lines of Python and 1.5k of C.
 
 ## Known limits (say them before you're asked)
 

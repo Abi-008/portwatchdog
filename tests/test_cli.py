@@ -180,5 +180,34 @@ def test_reinstall_restarts_the_running_unit(target: str, unit: str) -> None:
     (active since before the install). `enable --now` starts a stopped unit
     and does nothing to a running one."""
     recipe = _recipe(target)
+    if any(line.startswith("scripts/install.sh") for line in recipe):
+        # The service install moved into scripts/install.sh (one path for
+        # the lab and for everyone else): check the script's commands.
+        recipe = [ln.strip() for ln in Path("scripts/install.sh").read_text().splitlines()]
+        recipe = [ln.removeprefix("as_root ") for ln in recipe if not ln.startswith("#")]
     assert not any("enable --now" in line for line in recipe), recipe
     assert any(line.endswith(f"restart {unit}") for line in recipe), recipe
+
+
+def test_service_config_for_a_new_machine_replaces_the_lab_settings() -> None:
+    raw = json.loads((ROOT / "config" / "config.json").read_text())
+    out = service_config.service_config(
+        raw, [1000], interface="wlp2s0", clear_allowlist=True,
+        allow=["192.168.1.1/32", "fe80::1/128", "192.168.1.1/32"], mode="alert_only",
+    )  # fmt: skip
+    assert out["interface"] == "wlp2s0"
+    assert out["allowlist"] == ["192.168.1.1/32", "fe80::1/128"]  # lab 10.10.10.1 gone, no dupes
+    assert out["mode"] == "alert_only"
+    assert out["detection"] == raw["detection"]
+    # Without --clear-allowlist, --allow adds to what the config already has.
+    kept = service_config.service_config(raw, [], allow=["192.0.2.1/32"])
+    assert kept["allowlist"] == raw["allowlist"] + ["192.0.2.1/32"]
+
+
+def test_service_config_script_refuses_a_bad_allow_entry() -> None:
+    script = ROOT / "scripts" / "service_config.py"
+    src = str(ROOT / "config" / "config.json")
+    res = subprocess.run([sys.executable, str(script), src, "--interface", "eth0",
+                          "--clear-allowlist", "--allow", "10.0.0.5/8"],
+                         capture_output=True, text=True, timeout=30)  # fmt: skip
+    assert res.returncode == 1 and "allowlist" in res.stderr

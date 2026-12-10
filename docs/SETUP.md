@@ -13,7 +13,7 @@ Contents: [Lab at a glance](#the-lab-at-a-glance) · [Quick reference](#quick-re
 [pwdog-attacker](#pwdog-attacker-kali) · [Lab network](#the-lab-network) ·
 [Git and GitHub](#git-and-github) · [Pull requests](#pull-requests) ·
 [Python environment](#python-environment) · [eBPF toolchain](#ebpf-toolchain) ·
-[Environment check](#environment-check-make-verify) · [Build and run](#build-and-run-the-sensor) · [Logs](#logs) · [Scan harness](#scan-harness) · [Troubleshooting](#troubleshooting) ·
+[Environment check](#environment-check-make-verify) · [Build and run](#build-and-run-the-sensor) · [Logs](#logs) · [Scan harness](#scan-harness) · [Troubleshooting](#troubleshooting) · [Installer](#install-on-any-machine-the-installer-adr-0025) ·
 [Coming setups](#coming-setups)
 
 Words in `<angle brackets>` are placeholders: replace them, brackets included.
@@ -120,6 +120,7 @@ Two rules that keep the lab safe: **aim scans only at 10.10.10.10**, and
 | `make status` | What the running sensor is doing (control socket) |
 | `pwdog.ctl blocks` · `unblock <ip>` · `unblock --all` | Active blocks · lift one · lift all (enforce mode) |
 | `make install-service` · `make uninstall-service` | Run the sensor as a boot-time service · remove it |
+| `./scripts/install.sh` · `make check` · `sudo pwdog-uninstall` | Install on any machine (docs/INSTALL.md) · machine check only · remove |
 | `make check-sandbox` | Prove the service can't use the network (each lockdown layer on its own) |
 | `pwdog status` · `pwdog logs stats` · `pwdog blocks` | The one command once the service is installed (`pwdog help`) |
 | `sudo systemctl restart pwdog` · `journalctl -u pwdog -f` | Restart the service · follow its output |
@@ -941,6 +942,36 @@ on Kali, the replies-are-not-probes check:
 | `udp_traceroute` alerts | Someone ran a traceroute to this host (UDP to ports 33434+). Low severity, informational |
 | nmap -sU takes minutes on Linux targets | Normal: Linux sends at most about one "port unreachable" a second per prober, and nmap slows down to match. Detection doesn't wait for that |
 
+## Install on any machine: the installer (ADR-0025)
+
+**Why.** Everything above is the lab, set up by hand. Anyone else installs
+PortWatchdog with one command, `./scripts/install.sh` (or `make setup`),
+or follows the same steps by hand. The full guide for strangers is
+[docs/INSTALL.md](INSTALL.md); this section is what changed for the lab.
+
+- `make install-service` now runs that same installer with the lab config:
+  `scripts/install.sh --skip-deps --config config/config.json`. Same result
+  as before (keeps `/etc/portwatchdog/config.json`, restarts the service),
+  plus it checks the machine first and waits until `pwdog status` answers.
+- `make check` (= `./scripts/install.sh --check`): machine check, no sudo.
+- `make install-geoip`: download the GeoIP files and give them to the
+  installed service (restarts it).
+- `make uninstall-service` / `sudo pwdog-uninstall`: remove the service,
+  keep config, logs and the `pwdog` user. `--purge` removes those too.
+
+**Try a clean install on pwdog-dev** (what a stranger would do):
+
+```bash
+sudo cp -a /etc/portwatchdog ~/pwdog-etc-backup     # keep the lab config
+sudo pwdog-uninstall --purge                         # or: sudo scripts/uninstall.sh --purge
+./scripts/install.sh --interface ens160              # the lab card, not the NAT one
+```
+
+Without `--interface`, the installer picks the card with the default route,
+which on pwdog-dev is the NAT card `ens33`, not the lab card. To put the
+lab config back afterwards: `sudo cp ~/pwdog-etc-backup/config.json
+/etc/portwatchdog/config.json && sudo systemctl restart pwdog`.
+
 ## Coming setups
 
 Each lands here as its own section when its phase starts.
@@ -963,4 +994,5 @@ Each lands here as its own section when its phase starts.
 | Test harness | Phase 2 | Running scans from Kali and reading results |
 | VPS sensor | End of Phase 1 | Small cloud server, SSH lockdown, capture-only sensor |
 | Run PortWatchdog as a service | Added 2026-12-09 | `make install-service`, `pwdog` command, `/etc/portwatchdog`, journal, uninstall |
+| Installer (any machine) | Added 2026-12-10 | `./scripts/install.sh`, `make setup`/`check`/`install-geoip`, `pwdog-uninstall`; guide in docs/INSTALL.md |
 | Vagrant | After the cut | One-command lab for strangers |

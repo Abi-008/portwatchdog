@@ -124,6 +124,7 @@ Each row is a deliberate deviation from the original architecture, with the reas
 | `portwatchdog.service` runs the engine as root | Unit runs as user `pwdog` with 3 ambient caps, NoNewPrivileges and a strict sandbox; loader and sensor both drop to zero capabilities after attach | A compromise of the running service gets no capability and no way to gain one | ADR-0021 |
 | Engine as root with full network access; attacker IPs sent to ipinfo.io | Service may create no IP socket and its cgroup drops every IP packet; addresses read over rtnetlink; `pwdog status` shows the sandbox | The process that parses attacker bytes can't reach the network even if compromised; "no egress" is enforced by the kernel, not just the code | ADR-0023 |
 | No UDP scan detection | XDP counts new (source, port) pairs; a TCX egress program filters out replies to our own UDP and reports each ICMP port unreachable we send; alert-only | Catches `nmap -sU` (fast and -T1) without turning every DNS server into a "scanner"; a forgeable UDP source can never be blocked | ADR-0024 |
+| Install by hand from a README: root pip, build the kernel module against local headers, `insmod`, edit the interface into the source | `scripts/install.sh` (`make setup`): checks the machine before changing anything, installs per-distro packages, builds as the user, writes a validated config for this host (default-route card, gateway and DNS allowlisted, alert_only), proves the service answers; `pwdog-uninstall` undoes it | A stranger goes from a fresh machine to a running, verified sensor in one command; an install can't leave a half-configured or root-polluted system | ADR-0025 |
 | Tested by hand with Nmap timing variants and hping3; "some false positives" | Scored matrix: 6 scan types x T1-T5, evasion tricks, hping3, benign traffic and gaps as INFO, one source address per cell, latency per scan | Every claim about coverage and false positives is a reproducible table | ADR-0022 |
 | Restart forgets every open connection | Connections open at start-up seeded from `/proc/net/tcp` | A restart no longer turns busy peers into ACK/Maimon "scanners" | ADR-0022 |
 | `portwatchdog` CLI is an exec manager running `portwall` commands | `pwdog` CLI with no privilege: socket requests and read-only files; access through the `pwdog` group | No privileged CLI, nothing to inject into | ADR-0021 |
@@ -556,4 +557,34 @@ Each row is a deliberate deviation from the original architecture, with the reas
 - **Results.** Lab: UDP suite 15/15, full regression 85/85, 0 false
   positives, median 0.2 s, `-T1` at 135 s, `ringbuf_full` 0
   (`notes/harness/results-udp.md`, `results-full-udp.md`).
+
+### After Phase 12: installer (`scripts/install.sh`, `scripts/uninstall.sh`, `docs/INSTALL.md`)
+
+- **Purpose.** Anyone on a common Linux distro installs PortWatchdog with
+  one command, or by hand with every step explained (`docs/INSTALL.md`).
+- **Flow (ADR-0025).** Machine check (CPU, kernel >= 5.8, BTF, systemd,
+  lockdown, card and its XDP support) → packages (apt, dnf, pacman,
+  zypper) → toolchain check (bpftool that runs, clang >= 14, libbpf >= 1.3,
+  Python >= 3.12) → build as the user → optional GeoIP → config for this
+  host → system install → start and wait for `status` over the socket.
+- **Config.** `scripts/service_config.py` gained `--interface`,
+  `--clear-allowlist`, `--allow` and `--mode`; the result is validated by
+  the sensor's loader. An existing `/etc/portwatchdog/config.json` is kept
+  unless `--reconfigure` (dated backup). `make install-service` (lab) runs
+  the same script with the lab config as is.
+- **Security.** `/etc/os-release` is parsed as text, never sourced; the
+  interface name is validated before it reaches a path or a command; root
+  is used only for system paths; packages come only from the distro's
+  repositories; the service venv installs only the wheels just built
+  (`--no-index`). No `curl | bash` path is documented.
+- **Uninstall.** `pwdog-uninstall` keeps config, logs and the pwdog user;
+  `--purge` removes them; `--dry-run` lists; it checks no XDP program is
+  left on the card.
+- **Tests.** `tests/test_install.py`: distro → package manager and
+  package lists, a hostile os-release not executed, default-route card,
+  allowlist from gateways and resolv.conf (loopback and junk dropped), bad
+  arguments refused before any step, machine-check refusals (old kernel,
+  CPU), uninstall dry run. End to end: fresh Ubuntu 24.04 systemd
+  containers as user, via `sudo` and as root; `nmap -sS` from a second
+  container raised `syn_scan` alerts.
 
