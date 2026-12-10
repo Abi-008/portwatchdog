@@ -10,12 +10,13 @@ PortWatchdog watches the Linux host it runs on for port scans and probing:
 - DNS zone-transfer attempts;
 - web scanners such as Nikto and dirb.
 
-It alerts within about 0.1 seconds. It can also block, but only sources
+It alerts within about 0.2 seconds. It can also block, but only sources
 that both did something high-risk *inside a real TCP connection* and
 proved their address by completing the handshake. A forged packet can
 make it raise an alert, never block someone.
 
-It is a solo, from-scratch rebuild of a 2025 four-person capstone (v1).
+It is a from-scratch rebuild of a 2025 four-person capstone (v1), written
+with an AI pair-programmer (Claude). See [How this was built](#how-this-was-built).
 The v1 auto-blocked any detected address from a root kernel module, so a
 spoofed scan could make it block the defender's own gateway. The v2 design
 is about closing that hole without losing detection.
@@ -24,7 +25,7 @@ is about closing that hole without losing detection.
 |---|---|
 | Detection | 6 TCP scan types × Nmap T1-T5, UDP scans T1-T5, decoys, fragments, padding, bad checksums, DNS AXFR/ANY/version, HTTP scanner UA, recon paths, directory sweeps, spoofed client headers |
 | Lab results | 85 scored scenarios, 69 of them attacks; the latest full run (with UDP) passed **85/85** with **0 false positives** in 12 benign traffic scenarios ([results](notes/harness/results-full-udp.md)). The first full run, before UDP, passed 70 of 71; the one miss was a real bug (a reused source port hid a request), fixed since ([results](notes/harness/results.md)) |
-| Speed | Median 0.1 s to first alert. `-T1` "sneaky" scans are caught in 135 s by a separate hour-long ledger |
+| Speed | Median 0.2 s to first alert (harness resolution 0.1 s). `-T1` "sneaky" scans are caught in 135 s by a separate hour-long ledger |
 | Cost | 0.1-0.2 % CPU, 35 MB RSS, **0 dropped events** over 106k packets of lab traffic |
 | Privilege | Runs as user `pwdog`. After start-up **no process holds any capability**, and the service has **no network access** at all (v1: root + kernel module) |
 | Tests | 515 tests, including 35 that load the real XDP program into network namespaces |
@@ -241,6 +242,15 @@ and on the sensor run `make score-service` for the scored table.
   under a second (0.8-0.9 s measured from the journal). See the [threat model](docs/THREAT-MODEL.md).
 - Blocks and offence history do not survive a restart. That is fail-open
   by design.
+
+## How this was built
+
+The code, tests and ADRs were written by an AI pair-programmer (Claude)
+working to my requirements. My part: <!-- ABI: confirm or edit each line -->
+- set the goal and requirements: fix v1's spoofed-block flaw, least privilege;
+- built and ran the two-VM lab and the scored attack runs in `notes/harness/`;
+- reviewed and studied the design until I could explain every decision;
+- wrote <!-- ABI: your feature --> myself.
 
 ## License
 

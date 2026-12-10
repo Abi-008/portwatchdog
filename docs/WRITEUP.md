@@ -9,11 +9,12 @@ rejected.
 
 Pick 3-4.
 
-- Built **PortWatchdog v2**, a host-based reconnaissance detector on Linux
-  with **eBPF/XDP** (C, CO-RE) and Python. It detects 6 TCP scan types at
+- Built **PortWatchdog v2** with an AI pair-programmer, a host-based
+  reconnaissance detector on Linux with **eBPF/XDP** (C, CO-RE) and Python.
+  I set the requirements, ran the lab and scored the results. It detects 6 TCP scan types at
   all Nmap timing templates, plus fragmentation evasion, DNS zone-transfer
-  attempts and web scanners. Median **0.1 s** to alert, **0 false
-  positives** in 7 benign-traffic scenarios, **0 dropped events** under
+  attempts and web scanners. Median **0.2 s** to alert, **0 false
+  positives** in 12 benign-traffic scenarios, **0 dropped events** under
   attack traffic.
 - Designed **verification-gated enforcement**. A source is blocked only on
   evidence carried inside TCP connections the kernel confirmed
@@ -31,13 +32,13 @@ Pick 3-4.
     watching the interface.
 
   v1 ran as root with an out-of-tree kernel module.
-- Wrote a **scored adversarial test matrix**: 71 scenarios covering scan
+- Wrote a **scored adversarial test matrix**: 85 scenarios covering scan
   types × timings, decoys, fragments, bad checksums, hping3 probes, benign
-  traffic, and explicit coverage gaps. Each scenario uses its own source
+  traffic, UDP scans and explicit coverage gaps. Each scenario uses its own source
   address and reports time to first alert. It found 4 real flaws, which
   were fixed before release. 515 automated tests, 35 of which load the
   real XDP program in network namespaces.
-- Recorded **24 architecture decision records**. They cover the
+- Recorded **25 architecture decision records**. They cover the
   tamper-evident SHA-256 hash-chained event log, the peer-credential-
   authenticated control socket, offline GeoIP enrichment and
   rate-limited desktop alerting.
@@ -45,7 +46,8 @@ Pick 3-4.
 ## 30-second pitch
 
 > PortWatchdog detects port scans and probing against a Linux host. I
-> rebuilt it alone from a team project. The old version blocked any
+> rebuilt it from a team project, working with an AI pair-programmer: I
+> set the requirements and ran the lab, and the AI wrote most of the code. The old version blocked any
 > address it detected, and scan packets can be forged, so an attacker
 > could make it block your own gateway. The new one runs an eBPF program
 > in the network driver for speed. It only blocks a source when the
@@ -102,7 +104,7 @@ Pick 3-4.
      ([ADR-0023](adr/0023-no-network-egress.md));
    - a CLI with no privilege, over a socket authenticated by kernel peer
      credentials ([0019](adr/0019-control-channel.md)).
-7. **Proof.** A scored matrix of 71 scenarios, with 0 false positives,
+7. **Proof.** A scored matrix of 85 scenarios, with 0 false positives,
    explicit gaps and latency per scan
    ([ADR-0022](adr/0022-test-matrix-and-existing-connections.md)).
 
@@ -128,7 +130,7 @@ Also found and fixed in earlier phases:
 
 ## v1 → v2 in one table
 
-| Area | v1 (team, 2025) | v2 (solo rebuild) |
+| Area | v1 (team, 2025) | v2 (rebuild with an AI pair-programmer) |
 |---|---|---|
 | Capture | Scapy, every packet copied to Python, root | XDP in the driver, compact events, zero capabilities after start-up |
 | Blocking | Root kernel module + Netfilter hook, any detected IP, forever | XDP blocklist map; verified + connection-bound evidence only; TTL; evidence; undo; gateway/DNS protected |
@@ -138,19 +140,20 @@ Also found and fixed in earlier phases:
 | Operator interface | CLI shells out to `portwall block-ip` as root | Unprivileged CLI over a peer-credential socket, fixed command table |
 | Alerts | Root process sets DISPLAY and runs notify-send | User service, read-only, rate-limited, safe text |
 | Install | README steps: root pip, build and `insmod` the module, edit the interface into the code | One command: checks the machine first, installs per distro, writes a validated config for the host, proves the service answers; uninstaller ([ADR-0025](adr/0025-one-command-installer.md)) |
-| Testing | Nmap and hping3 by hand, "some false positives" | 71-scenario scored matrix, 0 false positives, 515 automated tests |
+| Testing | Nmap and hping3 by hand, "some false positives" | 85-scenario scored matrix, 0 false positives, 515 automated tests |
 
 The full table, with reasons and ADR links, is in [ARCHITECTURE.md](../ARCHITECTURE.md#changes-from-v1-interview-material).
 
 ## Numbers to remember
 
-- 71 scored lab scenarios, 61 of them attacks. The full run passed 70/71.
-  The miss was flaw 4 above, which was fixed and passed on re-run.
-- 0 false positives in 7 benign scenarios: browsing, a 35-page visit, 300
-  health checks, a few ports, DNS, retries, and the host's own internet
-  use.
+- 85 scored lab scenarios, 69 of them attacks; the latest full run
+  (with UDP) passed 85/85. The first full run, before UDP, passed 70/71:
+  the miss was flaw 4 above, which was fixed and passed on re-run.
+- 0 false positives in 12 benign scenarios: browsing, a 35-page visit, 300
+  health checks, a few ports, DNS, retries, the host's own internet use,
+  and UDP services, DNS bursts, mDNS and broadcast traffic.
 - Time to first alert:
-  - 0.1 s median;
+  - 0.2 s median (harness resolution is 0.1 s);
   - 4.5 s at T2;
   - 55 s with a 5 s scan delay;
   - 77 s with a 7 s delay (caught by the slow ledger);
@@ -159,7 +162,8 @@ The full table, with reasons and ADR links, is in [ARCHITECTURE.md](../ARCHITECT
 - Privileges: 3 capabilities for under 1 s at start-up (0.8-0.9 s
   measured), then 0. `systemd-analyze
   security` 1.3 (1.8 before the network lockdown).
-- 515 tests (35 kernel), 25 ADRs, about 6.7k lines of Python and 1.5k of C.
+- 515 tests (35 kernel), 25 ADRs, about 6.7k lines of Python and 1.5k of C,
+  written with an AI pair-programmer.
 
 ## Known limits (say them before you're asked)
 
