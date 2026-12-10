@@ -23,10 +23,11 @@ LOADER_CFLAGS := -O2 -g -Wall -Wextra -Werror -D_FORTIFY_SOURCE=2 -fstack-protec
                  -fPIE -pie -Wl,-z,relro,-z,now
 
 .DEFAULT_GOAL := help
-.PHONY: help venv install test lint verify env-report bpf install-loader run run-log score logs profiles status geoip notify install-notifier uninstall-notifier install-service uninstall-service check-sandbox score-service test-bpf clean
+PHONY_EXTRA := setup check install-geoip uninstall
+.PHONY: $(PHONY_EXTRA) help venv install test lint verify env-report bpf install-loader run run-log score logs profiles status geoip notify install-notifier uninstall-notifier install-service uninstall-service check-sandbox score-service test-bpf clean
 
 help:  ## List the targets
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-11s %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-17s %s\n", $$1, $$2}'
 
 $(VPY):
 	$(PY) -m venv $(VENV)
@@ -65,7 +66,9 @@ $(BUILD)/vmlinux.h: | $(BUILD)
 # does not declare anything" for nested forward declarations). -isystem marks
 # that directory as system headers, so its warnings are hidden, while -Werror
 # still fails the build on any warning in OUR code (pwdog.bpf.c, pwdog.h).
-BPF_CFLAGS := -O2 -g -Wall -Wextra -Werror -target bpf -D__TARGET_ARCH_x86
+# __TARGET_ARCH_* tells libbpf's headers this CPU's register layout.
+BPF_ARCH   := $(shell uname -m | sed -e 's/x86_64/x86/' -e 's/aarch64/arm64/')
+BPF_CFLAGS := -O2 -g -Wall -Wextra -Werror -target bpf -D__TARGET_ARCH_$(BPF_ARCH)
 
 $(BUILD)/pwdog.bpf.o: bpf/pwdog.bpf.c bpf/pwdog.h $(BUILD)/vmlinux.h
 	$(CLANG) $(BPF_CFLAGS) -isystem $(BUILD) -Ibpf -c $< -o $@
@@ -135,41 +138,32 @@ score-service:  ## Score a harness run against the pwdog service's journal (+ lo
 	$(VPY) scripts/harness.py score notes/harness/run.json $(wildcard notes/harness/local.json) \
 	  notes/harness/sensor.jsonl | tee notes/harness/results.md
 
-install-service: bpf  ## (sudo) Run the sensor as a hardened systemd service, user pwdog, at boot
-	$(VPY) -m pip wheel --quiet --wheel-dir build/wheels .
-	$(VPY) scripts/service_config.py config/config.json --admin-uid $$(id -u) > build/service-config.json
-	getent group pwdog >/dev/null || sudo groupadd --system pwdog
-	id pwdog >/dev/null 2>&1 || sudo useradd --system --gid pwdog --no-create-home \
-	  --home-dir /var/lib/pwdog --shell /usr/sbin/nologin pwdog
-	sudo usermod --append --groups pwdog $$(id -un)
-	sudo install -d -o root -g root -m 0755 $(LIBEXEC)
-	sudo install -o root -g pwdog -m 0750 $(BUILD)/pwdog-loader $(LIBEXEC)/pwdog-loader
-	sudo setcap cap_bpf,cap_net_admin,cap_perfmon=ep $(LIBEXEC)/pwdog-loader
-	sudo $(PY) -m venv --clear $(SERVICE_VENV)
-	sudo $(SERVICE_VENV)/bin/pip install --quiet --no-index --find-links build/wheels pwdog
-	sudo ln -s -f $(SERVICE_VENV)/bin/pwdog /usr/local/bin/pwdog
-	sudo install -d -o root -g pwdog -m 0750 /etc/portwatchdog
-	sudo test -e /etc/portwatchdog/config.json || sudo install -o root -g pwdog -m 0640 \
-	  build/service-config.json /etc/portwatchdog/config.json
+# The service install lives in one script, so `make install-service` (the lab
+# VM, with its tuned config/config.json) and `make setup` (anyone's machine,
+# config generated for it) can never drift apart.
+install-service:  ## (sudo) Install/refresh the systemd service with the lab config (config/config.json)
+	scripts/install.sh --skip-deps --config config/config.json
+
+setup:  ## (sudo) One-command install on any machine: check, packages, build, config, service
+	scripts/install.sh
+
+check:  ## Can this machine run PortWatchdog? Changes nothing, no sudo
+	scripts/install.sh --check
+
+install-geoip:  ## (sudo) Download the GeoIP databases and give them to the installed service
+	scripts/fetch_geoip.sh geoip
 	sudo install -d -o root -g pwdog -m 0750 $(GEOIP_SHARE)
-	for db in geoip/*.mmdb; do [ -e "$$db" ] && sudo install -o root -g pwdog -m 0640 "$$db" $(GEOIP_SHARE)/; done; true
-	sudo install -o root -g root -m 0644 systemd/pwdog.service /etc/systemd/system/pwdog.service
-	sudo systemctl daemon-reload
-	sudo systemctl enable pwdog.service
-	@# restart, not just start: on a re-install the running sensor must load the new code
+	sudo install -o root -g pwdog -m 0640 geoip/*.mmdb $(GEOIP_SHARE)/
 	sudo systemctl restart pwdog.service
-	sleep 3
-	sudo systemctl --no-pager --lines=5 status pwdog.service
-	@echo "You were added to the pwdog group: log out and back in once, then plain 'pwdog status' works."
 
 check-sandbox:  ## (sudo) Prove each network-lockdown layer of the service blocks egress (ADR-0023)
 	sudo scripts/check_sandbox.sh
 
-uninstall-service:  ## (sudo) Stop and remove the service; keeps /etc/portwatchdog, logs and the pwdog user
-	-sudo systemctl disable --now pwdog.service
-	sudo rm -f /etc/systemd/system/pwdog.service /usr/local/bin/pwdog
-	sudo systemctl daemon-reload
-	sudo rm -r -f /opt/pwdog/venv
+uninstall-service:  ## (sudo) Remove the service; keeps config, logs and the pwdog user
+	sudo scripts/uninstall.sh
+
+uninstall:  ## (sudo) Same as uninstall-service; `sudo scripts/uninstall.sh --purge` removes everything
+	sudo scripts/uninstall.sh
 
 test-bpf: bpf  ## (sudo) Kernel integration tests in private network namespaces
 	sudo $(VPY) -m pytest tests/test_bpf_integration.py -v
