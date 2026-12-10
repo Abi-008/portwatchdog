@@ -30,6 +30,55 @@ is about closing that hole without losing detection.
 | Tests | 515 tests, including 35 that load the real XDP program into network namespaces |
 | Decisions | 25 ADRs, each with the alternatives rejected ([docs/adr](docs/adr/README.md)) |
 
+## Install
+
+On a Linux machine (Ubuntu 24.04 tested; Debian 13, Fedora, Arch
+supported) with systemd and kernel 5.8 or newer. Full guide, including a
+do-it-yourself path with every command explained: **[docs/INSTALL.md](docs/INSTALL.md)**.
+
+```bash
+# 1. git, to download the code (pick your distro's line)
+sudo apt update && sudo apt install -y git      # Ubuntu, Debian, Mint
+sudo dnf install -y git                         # Fedora
+sudo pacman -S --needed git                     # Arch
+
+# 2. download it and go into its folder
+git clone https://github.com/Abi-008/portwatchdog.git
+cd portwatchdog
+
+# 3. optional: can this machine run it? (only reads, changes nothing)
+./scripts/install.sh --check
+
+# 4. install (as yourself; it asks for your sudo password when needed)
+./scripts/install.sh
+```
+
+Step 4 checks the machine before changing anything, installs the
+compiler and BPF tools from your distro, builds as you, downloads the
+optional offline GeoIP database, writes `/etc/portwatchdog/config.json`
+for this machine (the card your internet traffic uses, your gateway and
+DNS servers on the allowlist, alert-only mode), installs the hardened
+service, starts it and waits until it answers. It ends with
+`[ok] PortWatchdog is running` and the sensor's status.
+
+```bash
+# 5. log out and back in once (you were added to the pwdog group), then:
+pwdog status            # what the sensor is doing
+pwdog logs tail         # newest events
+pwdog top               # highest-risk sources right now
+pwdog logs verify       # recompute the hash chain: was anything edited?
+pwdog help              # every command
+
+# from ANOTHER machine you own, to see it work:
+sudo nmap -sS -p 1-1000 <this machine's address>
+
+# remove it again (keeps config and logs; --purge removes everything)
+sudo pwdog-uninstall
+```
+
+Options: `--interface <card>`, `--mode enforce`, `--reconfigure`,
+`--no-geoip`, `--skip-deps`, `--build-only` (`./scripts/install.sh --help`).
+
 ## How it works
 
 ```mermaid
@@ -139,56 +188,12 @@ sequenceDiagram
     Note over P,L: steady state: zero capabilities in every process.<br/>Programs keep running through their file descriptors.
 ```
 
-## Install
+## For developers
 
-On a Linux machine (Ubuntu 24.04 tested; Debian 13, Fedora, Arch
-supported) with systemd and kernel 5.8 or newer. Full guide, including a
-do-it-yourself path with every command explained: **[docs/INSTALL.md](docs/INSTALL.md)**.
-
-```bash
-# 1. git, to download the code (pick your distro's line)
-sudo apt update && sudo apt install -y git      # Ubuntu, Debian, Mint
-sudo dnf install -y git                         # Fedora
-sudo pacman -S --needed git                     # Arch
-
-# 2. download it and go into its folder
-git clone https://github.com/Abi-008/portwatchdog.git
-cd portwatchdog
-
-# 3. optional: can this machine run it? (only reads, changes nothing)
-./scripts/install.sh --check
-
-# 4. install (as yourself; it asks for your sudo password when needed)
-./scripts/install.sh
-```
-
-Step 4 checks the machine before changing anything, installs the
-compiler and BPF tools from your distro, builds as you, downloads the
-optional offline GeoIP database, writes `/etc/portwatchdog/config.json`
-for this machine (the card your internet traffic uses, your gateway and
-DNS servers on the allowlist, alert-only mode), installs the hardened
-service, starts it and waits until it answers. It ends with
-`[ok] PortWatchdog is running` and the sensor's status.
-
-```bash
-# 5. log out and back in once (you were added to the pwdog group), then:
-pwdog status            # what the sensor is doing
-pwdog logs tail         # newest events
-pwdog top               # highest-risk sources right now
-pwdog logs verify       # recompute the hash chain: was anything edited?
-pwdog help              # every command
-
-# from ANOTHER machine you own, to see it work:
-sudo nmap -sS -p 1-1000 <this machine's address>
-
-# remove it again (keeps config and logs; --purge removes everything)
-sudo pwdog-uninstall
-```
-
-Options: `--interface <card>`, `--mode enforce`, `--reconfigure`,
-`--no-geoip`, `--skip-deps`, `--build-only` (`./scripts/install.sh --help`).
-
-## Lab and development
+**You don't need this section to use PortWatchdog.** `./scripts/install.sh`
+(above) already does every setup step for normal users. The commands
+below are for working on the code itself: running the tests, rebuilding,
+and the author's two-VM test lab.
 
 The author's lab is two VMs: Ubuntu 24.04 running PortWatchdog and Kali as
 the attacker. [docs/SETUP.md](docs/SETUP.md) is the full, step-by-step lab
@@ -196,7 +201,7 @@ setup: VMware network, toolchain, every command, what you should see, and
 fixes.
 
 ```bash
-make install            # .venv, editable install, test tools
+make install            # dev environment: .venv, editable install, test tools (not the service)
 make verify             # kernel, BTF, NIC driver, BPF toolchain: can this machine run it?
 make bpf                # build the XDP program and its loader
 make test               # unit tests
